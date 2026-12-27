@@ -31,7 +31,7 @@ const SEEK_KEYS = {
 const choices = (name, label, options) => !options.length ? '' : `
   <div class="row">
     <span>${label}</span>
-    <span class="choices" role="radiogroup" aria-label="${label}">
+    <span class="choices" role="radiogroup" aria-label="${label}" style="--columns:${options.length > 4 ? 3 : options.length}">
       ${options.map(([value, text, style = '']) => `<label><input type="radio" name="${name}" value="${escapeHtml(value)}"><span style="${style}">${escapeHtml(text)}</span></label>`).join('')}
     </span>
   </div>`;
@@ -92,6 +92,7 @@ const STYLE = `
      taking it, a swipe that began at the top of the page moved the slider, and the place was lost. */
   .epub-reader .seek {
     --thumb: 28px; /* a dot of 12px, with room around it for a finger */
+    --gap: inset 0 0 0 2px var(--bg); /* keeps the dot apart from the text of the page, which can be right under it */
     /* Between the places where the middle of the thumb is at the start and at the end: half a thumb in from the ends. */
     --stops: transparent calc(var(--thumb) / 2), var(--fg) 0, var(--fg) calc(var(--thumb) / 2 + var(--progress, 0) * (100% - var(--thumb))), transparent 0;
     --fill: linear-gradient(to right, var(--stops));
@@ -104,16 +105,16 @@ const STYLE = `
   .epub-reader .seek::-moz-range-track { height: 2px; background: var(--fill); }
   .epub-reader .seek::-webkit-slider-thumb {
     -webkit-appearance: none; box-sizing: border-box; width: var(--thumb); height: var(--thumb); margin-top: calc(1px - var(--thumb) / 2);
-    border: 8px solid transparent; border-radius: 50%; background: var(--fg) padding-box; cursor: pointer; pointer-events: auto;
+    border: 6px solid transparent; border-radius: 50%; background: var(--fg) padding-box; box-shadow: var(--gap); cursor: pointer; pointer-events: auto;
   }
   .epub-reader .seek::-moz-range-thumb {
     box-sizing: border-box; width: var(--thumb); height: var(--thumb);
-    border: 8px solid transparent; border-radius: 50%; background: var(--fg) padding-box; cursor: pointer; pointer-events: auto;
+    border: 6px solid transparent; border-radius: 50%; background: var(--fg) padding-box; box-shadow: var(--gap); cursor: pointer; pointer-events: auto;
   }
   /* The focus is shown on the thumb: the box of the slider is as wide as the toolbar. */
   .epub-reader .toolbar .seek:focus-visible { outline: none; }
-  .epub-reader .seek:focus-visible::-webkit-slider-thumb { border-color: var(--hover); }
-  .epub-reader .seek:focus-visible::-moz-range-thumb { border-color: var(--hover); }
+  .epub-reader .seek:focus-visible::-webkit-slider-thumb { border-color: var(--line); }
+  .epub-reader .seek:focus-visible::-moz-range-thumb { border-color: var(--line); }
   .epub-reader :is(.toolbar > :is(button, select, a, label), summary, .panel button) {
     box-sizing: border-box; padding: 6px 10px; border: 0; border-radius: 8px;
     background: none; color: inherit; font: inherit; text-decoration: none; white-space: nowrap; cursor: pointer;
@@ -124,6 +125,7 @@ const STYLE = `
   .epub-reader details[open] > summary { background: var(--hover); }
   .epub-reader .toolbar :focus-visible,
   .epub-reader .choices :focus-visible + span { outline: 2px solid var(--fg); outline-offset: -2px; }
+  .epub-reader .choices :focus-visible + span { outline-offset: 2px; } /* outside: the choice made is dark, or has a ring, inside */
   .epub-reader summary { list-style: none; user-select: none; }
   .epub-reader summary::-webkit-details-marker { display: none; }
   /* Text in the toolbar: the title, the progress, and what the app adds (e.g. a status). */
@@ -133,8 +135,9 @@ const STYLE = `
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     text-align: center; font-weight: 600; letter-spacing: 0.02em;
   }
-  .epub-reader .progress { opacity: 0.7; font-variant-numeric: tabular-nums; }
+  .epub-reader .progress { opacity: 0.85; font-variant-numeric: tabular-nums; }
   /* On a narrow screen the room goes to the title; the bar under the toolbar shows the same. */
+  @media (max-width: 480px) { .epub-reader .percent { display: none; } } /* for browsers without container queries */
   @container (max-width: 480px) { .epub-reader .percent { display: none; } }
   .epub-reader .panel {
     position: absolute; top: calc(100% + 6px); z-index: 1; /* over the thumb of the slider, which reaches as far down */
@@ -147,7 +150,7 @@ const STYLE = `
   .epub-reader details[open] > .panel { animation: epub-reader-menu 0.12s ease-out; }
   @media (prefers-reduced-motion: reduce) { .epub-reader details[open] > .panel { animation: none; } }
   .epub-reader .toc .panel { left: 8px; }
-  .epub-reader .settings .panel { right: 8px; display: grid; gap: 14px; width: min(34em, 100% - 16px); padding: 16px; }
+  .epub-reader .settings .panel { right: 8px; --choice: 32px; display: grid; gap: 12px 16px; width: min(38em, 100% - 16px); padding: 16px; }
   .epub-reader .toc-list button {
     display: block; width: 100%; padding-left: calc(10px + var(--depth) * 1em); text-align: start; white-space: normal;
   }
@@ -159,22 +162,47 @@ const STYLE = `
   .epub-reader[data-layout='pre-paginated'] .only-reflowable,
   .epub-reader[data-layout='reflowable'] .only-pre-paginated,
   .epub-reader[data-writing='vertical'] .not-vertical { display: none; }
-  .epub-reader .row { display: grid; grid-template-columns: 5.5em 1fr; align-items: center; }
-  .epub-reader .settings [hidden] { display: none; } /* rows and choices that would do nothing */
-  .epub-reader .row > :first-child { opacity: 0.7; }
-  .epub-reader .choices { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .epub-reader .row { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); }
+  .epub-reader .row > :first-child { opacity: 0.85; line-height: var(--choice); } /* level with the first line of the choices */
+  .epub-reader .choices { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .epub-reader .choices label { position: relative; display: flex; }
+  .epub-reader .settings [hidden] { display: none; } /* rows and choices that would do nothing */
   .epub-reader .choices :is(label > span, button) {
-    padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px;
+    box-sizing: border-box; display: flex; align-items: center; justify-content: center; min-width: 48px; min-height: var(--choice);
+    padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; text-align: center;
     transition: background-color 0.15s, border-color 0.15s, color 0.15s;
   }
   /* The choice made: in the colors of the page, the other way round. */
   .epub-reader .choices input:checked + span { border-color: var(--fg); background-color: var(--fg); color: var(--bg); }
-  /* A theme is shown in its own colors, so the one chosen has a ring around it instead. */
-  .epub-reader .choices input:checked + span[style*='background'] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--fg); }
+  /* A theme is shown in its own colors, so the one chosen has a ring instead ("system", of no color of its own, as well). */
+  .epub-reader .choices input[name='theme']:checked + span { background-color: transparent; color: inherit; box-shadow: inset 0 0 0 1.5px var(--fg); }
   /* The radio button itself is invisible and covers its label. */
   .epub-reader .choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
   .epub-reader .font-size { min-width: 2.5em; text-align: center; font-variant-numeric: tabular-nums; }
+  /* Larger for a finger. */
+  @media (pointer: coarse) {
+    .epub-reader .settings .panel { --choice: 40px; }
+    .epub-reader :is(.toolbar > :is(button, select, a, label), summary) { padding-block: 10px; }
+  }
+  /* On a narrow screen, the choices of a row that take two lines are in line with one another. */
+  @container (max-width: 520px) {
+    .epub-reader .settings .panel { gap: 10px; padding: 12px; }
+    .epub-reader .choices[role] { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); }
+    .epub-reader .choices :is(label > span, button) { flex-grow: 1; padding-inline: 2px; }
+  }
+  @container (max-width: 374px) {
+    .epub-reader .settings .panel { gap: 6px; padding-block: 8px; }
+    .epub-reader .row { grid-template-columns: minmax(0, 1fr); }
+    .epub-reader .row > :first-child { line-height: 1.5; }
+  }
+  /* On a low one (a phone on its side), two rows are side by side, with their names above: all of the menu can be seen at once. */
+  @container (min-width: 640px) and (max-height: 440px) {
+    .epub-reader .settings .panel { --choice: 34px; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; width: min(50em, 100% - 16px); padding: 8px 12px; }
+    .epub-reader .row { grid-template-columns: minmax(0, 1fr); align-content: start; }
+    .epub-reader .row > :first-child { line-height: 1.5; }
+    .epub-reader .choices { gap: 4px; }
+    .epub-reader .choices label > span { min-width: 40px; padding-inline: 4px; }
+  }
   .epub-reader .viewer { position: relative; flex: 1; min-height: 0; }
   /* While a menu is open, a cover over the page takes the click that closes it: clicks on the page
      itself stay inside its iframe, and would also turn the page. */
@@ -182,20 +210,23 @@ const STYLE = `
 export class EpubReader {
     toolbar;
     viewer;
-    #book;
+    #books = new Map();
+    #loading = 0;
+    #described;
     #root;
     #storage;
     #storageKey;
     #fontSizeSteps;
     #systemDark = matchMedia('(prefers-color-scheme: dark)');
     #settings;
-    #positionKey = '';
     #opening;
     #page;
     #shown;
     #marked = -1;
     #menuObserver = new MutationObserver(() => {
-        this.#root.classList.toggle('menu-open', !!this.toolbar.querySelector('details[open]'));
+        if (this.toolbar.hidden)
+            this.#closeMenus();
+        this.#root.classList.toggle('menu-open', this.menuOpen);
     });
     #widthObserver = new ResizeObserver(() => this.#fitChoices());
     constructor(root, { storage = defaultStorage(), storageKey = 'epub-viewer', settings = {}, viewer = {}, choices: offered = {}, fontSizeSteps = {} } = {}) {
@@ -216,13 +247,13 @@ export class EpubReader {
         this.#settings = { ...DEFAULT_SETTINGS, ...settings, ...saved };
         this.viewer.addEventListener('relocate', (e) => {
             const { index, page, pages, fraction, rtl } = e.detail;
-            const book = this.#book;
+            const book = this.book;
             const fixed = book.metadata.layout === 'pre-paginated';
-            this.#shown = [fraction, fixed ? `${index + 1} / ${book.sections.length}` : `${page + 1} / ${pages}`];
+            this.#shown = [fraction, fixed ? `${pagesOf(book, index + 1)} / ${pagesOf(book)}` : `${page + 1} / ${pages}`];
             this.#showProgress(...this.#shown);
             Object.assign(this.#part('seek'), { value: String(fraction), dir: rtl ? 'rtl' : 'ltr', hidden: false });
             this.#markCurrent(index);
-            this.#save(`position:${this.#positionKey}`, this.viewer.location);
+            this.#save(`position:${this.#books.get(book)}`, this.viewer.location);
             const vertical = !fixed && this.#page?.defaultView?.getComputedStyle(this.#page.documentElement).writingMode.startsWith('vertical');
             root.dataset.writing = vertical ? 'vertical' : 'horizontal';
         });
@@ -234,14 +265,17 @@ export class EpubReader {
         this.toolbar.addEventListener('toggle', this.#onToggle, true);
         this.toolbar.addEventListener('submit', (e) => e.preventDefault());
         doc.addEventListener('click', this.#dismiss);
-        this.#menuObserver.observe(this.toolbar, { attributeFilter: ['open'], subtree: true });
+        this.#menuObserver.observe(this.toolbar, { attributeFilter: ['open', 'hidden'], subtree: true });
         this.#systemDark.addEventListener('change', this.#apply);
         this.setChoices({ ...DEFAULT_CHOICES, ...offered });
         this.#widthObserver.observe(this.#part('viewer'));
         this.#apply();
     }
     get book() {
-        return this.#book;
+        return this.viewer.book;
+    }
+    get menuOpen() {
+        return !!this.toolbar.querySelector('details[open]');
     }
     get settings() {
         return this.#settings;
@@ -297,29 +331,40 @@ export class EpubReader {
             book.destroy();
             return this.#opening ?? book;
         }
-        const before = { book: this.#book, key: this.#positionKey };
-        this.#book = book;
         const name = typeof source === 'string' || source instanceof URL ? String(source) : source.name;
-        this.#positionKey = key ?? (book.metadata.identifier || name || book.metadata.title).slice(0, 200);
-        const saved = this.#load(`position:${this.#positionKey}`);
+        const positionKey = key ?? (book.metadata.identifier || name || book.metadata.title).slice(0, 200);
+        this.#books.set(book, positionKey);
+        this.#loading++;
+        const saved = this.#load(`position:${positionKey}`);
         try {
             await this.viewer.open(book, location ?? (typeof saved?.index === 'number' && typeof saved.progress === 'number' ? saved : undefined));
         }
-        catch (error) {
-            book.destroy();
-            if (this.#book === book)
-                [this.#book, this.#positionKey] = [before.book, before.key];
-            throw error;
+        finally {
+            const settled = --this.#loading === 0;
+            if (settled)
+                this.#closeOthers();
+            if (settled || this.viewer.book === book)
+                this.#describe(this.viewer.book);
         }
-        before.book?.destroy();
-        if (!isLatest())
-            return this.#opening ?? book;
+        return isLatest() ? book : (this.#opening ?? book);
+    }
+    #closeOthers() {
+        for (const book of this.#books.keys()) {
+            if (book === this.viewer.book)
+                continue;
+            this.#books.delete(book);
+            book.destroy();
+        }
+    }
+    #describe(book) {
+        if (!book || book === this.#described)
+            return;
+        this.#described = book;
         this.#part('title').textContent = book.metadata.title;
         this.#root.dataset.layout = book.metadata.layout;
         this.#renderToc(book);
         if (this.viewer.location)
             this.#markCurrent(this.viewer.location.index);
-        return book;
     }
     destroy() {
         this.#root.ownerDocument.removeEventListener('click', this.#dismiss);
@@ -329,7 +374,9 @@ export class EpubReader {
         this.#widthObserver.disconnect();
         this.#opening = undefined;
         this.viewer.destroy();
-        this.#book?.destroy();
+        for (const book of this.#books.keys())
+            book.destroy();
+        this.#books.clear();
         this.#root.replaceChildren();
         this.#root.classList.remove('epub-reader', 'menu-open');
         for (const property of ['--bg', '--fg', '--progress', 'color-scheme'])
@@ -387,12 +434,14 @@ export class EpubReader {
         this.#root.style.setProperty('--progress', String(fraction));
     }
     #onInput = (e) => {
-        const book = this.#book;
+        const { book } = this;
         if (e.target !== this.#part('seek') || !book)
             return;
         const fraction = Number(e.target.value);
-        const count = book.sections.length;
-        this.#showProgress(fraction, book.metadata.layout === 'pre-paginated' ? `${Math.max(1, Math.ceil(fraction * count - 1e-6))} / ${count}` : undefined);
+        if (book.metadata.layout !== 'pre-paginated')
+            return this.#showProgress(fraction);
+        const count = pagesOf(book);
+        this.#showProgress(fraction, `${Math.max(1, Math.ceil(fraction * count - 1e-6))} / ${count}`);
     };
     #goTo(target) {
         this.viewer.goTo(target).catch(this.#report);
@@ -506,6 +555,7 @@ export class EpubReader {
         catch { }
     }
 }
+const pagesOf = (book, end = book.sections.length) => book.sections.slice(0, end).filter((section) => section.linear).length;
 function defaultStorage() {
     try {
         return localStorage;

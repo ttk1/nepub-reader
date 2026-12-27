@@ -13,19 +13,21 @@ export function resolvePath(href, base) {
     }
     if (!url.href.startsWith(BASE))
         return undefined;
-    const path = url.pathname.slice(1) + url.hash;
+    return decode(url.pathname.slice(1)).normalize('NFC') + decode(url.hash);
+}
+function decode(part) {
     try {
-        return decodeURIComponent(path);
+        return decodeURIComponent(part);
     }
     catch {
-        return path;
+        return part;
     }
 }
 export async function openBook(source) {
     const zip = await ZipReader.open(await toBlob(source));
-    const readXml = async (path) => parseXml(await (await zip.read(path)).text());
+    const readXml = async (path) => parseXml(await readText(await zip.read(path)));
     const container = await readXml('META-INF/container.xml');
-    const opfPath = first(container, 'rootfile')?.getAttribute('full-path');
+    const opfPath = first(container, 'rootfile')?.getAttribute('full-path')?.replaceAll('\\', '/');
     if (!opfPath)
         throw new Error('rootfile not found in META-INF/container.xml');
     const opf = await readXml(opfPath);
@@ -40,7 +42,7 @@ export async function openBook(source) {
     const itemList = [...items.values()];
     const sections = all(opf, 'itemref').flatMap((el) => {
         const item = items.get(el.getAttribute('idref') ?? '');
-        if (!item || !HTML_TYPES.includes(item.type))
+        if (!item || !(HTML_TYPES.includes(item.type) || /\.x?html?$/i.test(item.href)))
             return [];
         const spread = el.getAttribute('properties')?.match(/page-spread-(left|right|center)/)?.[1];
         return [{ href: item.href, linear: el.getAttribute('linear') !== 'no', size: zip.size(item.href), spread }];
@@ -60,8 +62,9 @@ export async function openBook(source) {
     };
     const nav = itemList.find((item) => item.properties.includes('nav'));
     const ncx = items.get(first(opf, 'spine')?.getAttribute('toc') ?? '') ?? itemList.find((item) => item.type === 'application/x-dtbncx+xml');
-    const readToc = async () => (nav ? parseNav(await readXml(nav.href), nav.href) : ncx ? parseNcx(await readXml(ncx.href), ncx.href) : []);
-    const toc = await readToc().catch(() => []);
+    let toc = nav ? await readXml(nav.href).then((doc) => parseNav(doc, nav.href), () => []) : [];
+    if (!toc.length && ncx)
+        toc = await readXml(ncx.href).then((doc) => parseNcx(doc, ncx.href), () => []);
     const coverId = metas.find((el) => el.getAttribute('name') === 'cover')?.getAttribute('content');
     const cover = itemList.find((item) => item.properties.includes('cover-image')) ?? items.get(coverId ?? '');
     const types = new Map(itemList.reverse().map((item) => [item.href, item.type]));
@@ -114,10 +117,10 @@ export class Book {
         const type = this.#types.get(path) ?? '';
         let blob = await this.#zip.read(path, type);
         if (this.#documents.has(path) || HTML_TYPES.includes(type)) {
-            blob = await this.#rewriteHtml(await blob.text(), path, HTML_TYPES.includes(type) ? type : HTML_TYPES[0]);
+            blob = await this.#rewriteHtml(await readText(blob), path, HTML_TYPES.includes(type) ? type : HTML_TYPES[0]);
         }
         else if (type === 'text/css') {
-            blob = textBlob(await this.#rewriteCss(await blob.text(), path), type);
+            blob = textBlob(await this.#rewriteCss(await readText(blob), path), type);
         }
         else if (!INERT_TYPES.test(type)) {
             const reader = new FileReader();
@@ -160,19 +163,19 @@ export class Book {
                 el.setAttribute('style', await this.#rewriteCss(el.getAttribute('style'), path));
             }),
         ]);
-        if (type !== 'text/html')
-            return textBlob(new XMLSerializer().serializeToString(doc), type);
-        const html = `<!DOCTYPE html>${doc.documentElement.outerHTML}`;
+        const html = type === 'text/html' ? `<!DOCTYPE html>${doc.documentElement.outerHTML}` : new XMLSerializer().serializeToString(doc.documentElement);
         const safe = BEGINS_WITH_CSP.test(html) && unwanted(parse(type, html)).length === 0;
-        return textBlob(safe ? html : `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${CSP}">`, type);
+        return textBlob(safe ? html : `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${CSP}">`, safe ? type : 'text/html');
     }
     async #rewriteCss(css, path) {
         css = css
             .replace(/-(?:epub|webkit)-text-combine\s*:\s*horizontal/g, 'text-combine-upright: all')
+            .replace(/-epub-text-combine-horizontal/g, 'text-combine-upright')
             .replace(/-webkit-writing-mode/g, 'writing-mode')
-            .replace(/-epub-(writing-mode|text-orientation|text-emphasis|word-break|line-break|hyphens)/g, '$1');
-        const pattern = /url\(\s*(?:(['"])([^'"()]{1,4000})\1|([^'"()\s]{1,4000}))\s*\)|@import\s+(['"])([^'"]{1,4000})\4/g;
-        const urls = await Promise.all([...css.matchAll(pattern)].map((m) => this.#resolveUrl((m[2] ?? m[3] ?? m[5]).trim(), path)));
+            .replace(/-epub-(writing-mode|text-orientation|text-emphasis|text-align-last|text-underline-position|word-break|line-break|hyphens)/g, '$1');
+        const quoted = `"([^"\\n]{1,4000})"|'([^'\\n]{1,4000})'`;
+        const pattern = new RegExp(`url\\(\\s*(?:${quoted}|([^'"()\\s]{1,4000}))\\s*\\)|@import\\s*(?:${quoted})`, 'g');
+        const urls = await Promise.all([...css.matchAll(pattern)].map((m) => this.#resolveUrl(m.slice(1).find((url) => url !== undefined).trim(), path)));
         let i = 0;
         return css.replace(pattern, (match) => (match.startsWith('@') ? `@import ${cssString(urls[i++])}` : `url(${cssString(urls[i++])})`));
     }
@@ -222,9 +225,24 @@ async function toBlob(source) {
     }
     return new Blob([source]);
 }
+async function readText(file) {
+    const [a, b] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    const encoding = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be' : 'utf-8';
+    return new TextDecoder(encoding).decode(await file.arrayBuffer());
+}
 function parseXml(source) {
-    const doc = new DOMParser().parseFromString(source, 'application/xml');
-    return doc.querySelector('parsererror') ? new DOMParser().parseFromString(source, 'text/html') : doc;
+    const parse = (text) => {
+        const doc = new DOMParser().parseFromString(text, 'application/xml');
+        return doc.querySelector('parsererror') ? undefined : doc;
+    };
+    return parse(source) ?? parse(mendEntities(source)) ?? new DOMParser().parseFromString(source, 'text/html');
+}
+function mendEntities(source) {
+    const unknown = /&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);)(?:[a-z][a-z\d]*;)?/gi;
+    const names = [...new Set(source.match(unknown))];
+    const read = new DOMParser().parseFromString(names.map((name) => `<p>${name.length > 1 ? name : '&amp;'}</p>`).join(''), 'text/html');
+    const mended = new Map([...read.querySelectorAll('p')].map((p, i) => [names[i], p.textContent.replace(/&/g, '&amp;').replace(/</g, '&lt;')]));
+    return source.replace(unknown, (name) => mended.get(name));
 }
 function protect(doc) {
     for (const [selector, attribute] of [
@@ -249,7 +267,12 @@ function protect(doc) {
     let head = doc.documentElement.firstElementChild;
     if (!(head instanceof HTMLHeadElement)) {
         head = doc.createElementNS(XHTML, 'head');
-        doc.documentElement.prepend(head);
+    }
+    doc.documentElement.prepend(head);
+    for (const el of [doc.documentElement, head]) {
+        for (const name of el.getAttributeNames())
+            if (/^on/i.test(name))
+                el.removeAttribute(name);
     }
     head.prepend(meta('Content-Security-Policy', CSP), meta('x-dns-prefetch-control', 'off'));
     for (const node of [...doc.childNodes]) {
@@ -274,7 +297,11 @@ const NAMED_BY_NAME = 'embed, form, iframe, img, object';
 const NAMED = 'embed[name], form[name], iframe[name], img[name], object[name], object[id]';
 const MAX_DATA_URLS = 32 * 2 ** 20;
 const cssString = (text) => `"${text.replace(/["\\<\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
-const BEGINS_WITH_CSP = /^<!DOCTYPE html><html(?: [^\s"=>]+="[^"]*")*><head><meta http-equiv="Content-Security-Policy" /;
+const BEGINS_WITH_CSP = (() => {
+    const prefix = `(?:[^\\s"'<>=/&:]+:)?`;
+    const start = (name) => `<${prefix}${name}(?: (?!on)[^\\s"=>]+="[^"]*")*`;
+    return new RegExp(`^(?:<!DOCTYPE html>)?${start('html')}>${start('head')}><${prefix}meta(?: xmlns="[^"]*")? http-equiv="Content-Security-Policy" `);
+})();
 const VOID_ELEMENTS = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 const INERT_TYPES = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|(font|audio|video)\/[a-z0-9.-]+|application\/(font-[a-z0-9.-]+|x-font-[a-z0-9.-]+|vnd\.ms-opentype))$/;
 const STYLESHEET_RELS = ['stylesheet', 'alternate'];

@@ -25,5 +25,9 @@ export declare function scrollToPage(doc: Document, { vertical, pageSize }: Pagi
 export declare function scrolledPage(doc: Document, { vertical, pageSize }: Pagination): number;
 /** The page that an element or a piece of text is on. */
 export declare function pageOf(doc: Document, { vertical, pageSize }: Pagination, target: Element | Range): number;
-/** The first character of the page shown: what the reader is at, to be found again after a re-layout. */
-export declare function firstText(doc: Document, { vertical, pageSize }: Pagination): Range | undefined;
+/**
+ * The first character of `page`: what the reader is at, to be found again after a re-layout. The
+ * page may not be where the document is scrolled to: when the window has grown, the last pages of
+ * the layout before, which is measured here, can no longer be scrolled to.
+ */
+export declare function firstText(doc: Document, { vertical, pageSize }: Pagination, page: number): Range | undefined;

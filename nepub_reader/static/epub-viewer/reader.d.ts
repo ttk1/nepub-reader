@@ -75,6 +75,11 @@ export declare class EpubReader {
     constructor(root: HTMLElement, { storage, storageKey, settings, viewer, choices: offered, fontSizeSteps }?: Partial<ReaderOptions>);
     /** The book being shown. */
     get book(): Book | undefined;
+    /**
+     * Whether a menu of the toolbar (the table of contents, or the settings) is open. The keys do not
+     * turn pages meanwhile: for keys of your own that should not work either. Hiding the toolbar closes it.
+     */
+    get menuOpen(): boolean;
     get settings(): Readonly<ReaderSettings>;
     /**
      * Changes settings, as the toolbar does: for controls of your own. The changes are saved; only

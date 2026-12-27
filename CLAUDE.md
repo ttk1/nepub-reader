@@ -86,7 +86,7 @@ Windows の Git Bash から `docker` にコンテナ内パス（`/work` など�
 
 ## 同梱の epub-viewer
 
-- 取り込み元: https://github.com/ttk1/epub-viewer の `v2.0.2`（コミット `283bf69`）。npm には公開されていないので、ビルド成果物を同梱している。更新手順はスキル `update-dependencies`。
+- 取り込み元: https://github.com/ttk1/epub-viewer の 2.0.3（コミット `be27044`）。npm には公開されていないので、ビルド成果物を同梱している。更新手順はスキル `update-dependencies`。
 - **epub-viewer の不具合は epub-viewer で直す**: 見つけたら、こちらに回避策を入れずに、再現条件と原因をまとめて報告する（ユーザーの方針）。
 - API と挙動は epub-viewer の README.md を参照。ページ送り（キー・クリック・スワイプ・ホイール、リモコンのチャタリング対策）、進捗のスライダー、表示設定（テーマ・フォント・行間・表示幅・余白など）は epub-viewer 側の機能なので、こちらで作り直さない。
 - `reader.js` が使うのは公開 API だけ（`reader.toolbar` と、作品名・話タイトルの表示に使う `.title` 要素も公開 API）。ツールバーのそれ以外の中身には頼らない。

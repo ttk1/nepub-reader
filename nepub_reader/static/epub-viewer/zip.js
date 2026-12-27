@@ -1,9 +1,12 @@
 export class ZipReader {
     #blob;
     #entries;
+    #normalized;
+    #found = new Map();
     constructor(blob, entries) {
         this.#blob = blob;
         this.#entries = entries;
+        this.#normalized = new Map([...entries].map(([name, entry]) => [normalize(name), entry]));
     }
     static async open(blob) {
         const tail = await view(blob, Math.max(0, blob.size - 22 - 0xffff), blob.size);
@@ -34,13 +37,21 @@ export class ZipReader {
         return new ZipReader(blob, entries);
     }
     has(name) {
-        return this.#entries.has(name);
+        return !!this.#entry(name);
     }
     size(name) {
-        return this.#entries.get(name)?.size ?? 0;
+        return this.#entry(name)?.size ?? 0;
+    }
+    #entry(name) {
+        const entry = this.#entries.get(name);
+        if (entry)
+            return entry;
+        if (!this.#found.has(name))
+            this.#found.set(name, this.#normalized.get(normalize(name)));
+        return this.#found.get(name);
     }
     async read(name, type = '') {
-        const entry = this.#entries.get(name);
+        const entry = this.#entry(name);
         if (!entry)
             throw new Error(`Not found in ZIP: ${name}`);
         const header = await view(this.#blob, entry.offset, entry.offset + 30);
@@ -69,6 +80,7 @@ export class ZipReader {
         throw new Error(`Unsupported ZIP compression method ${entry.method}: ${name}`);
     }
 }
+const normalize = (name) => name.replaceAll('\\', '/').normalize('NFC');
 async function view(blob, start, end) {
     return new DataView(await blob.slice(start, end).arrayBuffer());
 }

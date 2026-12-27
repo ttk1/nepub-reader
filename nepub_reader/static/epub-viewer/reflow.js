@@ -121,13 +121,15 @@ export function pageOf(doc, { vertical, pageSize }, target) {
     const scroller = doc.scrollingElement;
     return Math.floor((vertical ? rect.top + scroller.scrollTop : rect.left + scroller.scrollLeft) / pageSize);
 }
-export function firstText(doc, { vertical, pageSize }) {
+export function firstText(doc, { vertical, pageSize }, page) {
+    const scroller = doc.scrollingElement;
+    const pageStart = page * pageSize - (vertical ? scroller.scrollTop : scroller.scrollLeft);
     const range = doc.createRange();
     const reaches = (node, end) => {
         range.setStart(node, 0);
         range.setEnd(node, end);
         const rect = range.getBoundingClientRect();
-        return (rect.width > 0 || rect.height > 0) && (vertical ? rect.bottom : rect.right) > 0;
+        return (rect.width > 0 || rect.height > 0) && (vertical ? rect.bottom : rect.right) > pageStart;
     };
     const walker = doc.createTreeWalker(doc.body ?? doc.documentElement, NodeFilter.SHOW_TEXT);
     for (let node; (node = walker.nextNode());) {
@@ -144,7 +146,7 @@ export function firstText(doc, { vertical, pageSize }) {
         range.setStart(node, low);
         range.setEnd(node, low + 1);
         const rect = range.getBoundingClientRect();
-        return (vertical ? rect.top : rect.left) < pageSize ? range : undefined;
+        return (vertical ? rect.top : rect.left) < pageStart + pageSize ? range : undefined;
     }
     return undefined;
 }

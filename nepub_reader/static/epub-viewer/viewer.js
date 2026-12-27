@@ -26,9 +26,11 @@ export class EpubViewer extends EventTarget {
     #navigation = 0;
     #committed = 0;
     #busy = false;
+    #latest = Promise.resolve();
     #emptied = false;
     #end;
     #destroyed = new Promise((resolve) => (this.#end = resolve));
+    #before;
     constructor(container, options = {}) {
         super();
         this.#container = container;
@@ -59,12 +61,16 @@ export class EpubViewer extends EventTarget {
         return this.#options;
     }
     get location() {
-        return this.#index < 0 ? undefined : { index: this.#index, progress: this.#page / this.#pagination.pages };
+        if (this.#index < 0)
+            return undefined;
+        const progress = this.#pending ? (this.#pending.progress ?? this.#pending.reach ?? 0) : this.#page / this.#pagination.pages;
+        return { index: this.#index, progress };
     }
     async open(book, target) {
         if (!book.sections.length)
             throw new Error('The book has nothing to show: no XHTML or HTML documents in its spine');
-        const before = { book: this.#book, index: this.#index, shown: this.#shown, pending: this.#pending };
+        if (this.#index >= 0)
+            this.#before = { book: this.#book, index: this.#index, shown: this.#shown, pending: this.#pending };
         this.#book = book;
         this.#index = -1;
         this.#shown = [];
@@ -74,13 +80,18 @@ export class EpubViewer extends EventTarget {
         const start = { index: Math.max(0, book.sections.findIndex((s) => s.linear)), progress: 0 };
         try {
             await this.goTo(target ?? start);
-            if (this.#book === book && this.#index < 0 && !this.#busy)
+            while (this.#book === book && this.#index < 0 && this.#busy)
+                await this.#latest.catch(() => { });
+            if (this.#book === book && this.#index < 0)
                 await this.goTo(start);
         }
         catch (error) {
             if (this.#book === book && this.#index < 0) {
-                ;
-                [this.#book, this.#index, this.#shown, this.#pending] = [before.book, before.index, before.shown, before.pending];
+                const { book: shownBook, index, shown, pending } = this.#before ?? { index: -1, shown: [] };
+                [this.#book, this.#index, this.#shown, this.#pending, this.#before] = [shownBook, index, shown, pending, undefined];
+                this.#committed = ++this.#navigation;
+                this.#busy = false;
+                this.#relayout();
             }
             throw error;
         }
@@ -88,7 +99,8 @@ export class EpubViewer extends EventTarget {
     async goTo(target) {
         if (typeof target === 'string') {
             const [path, fragment] = target.split('#');
-            const index = this.#book?.sections.findIndex((s) => s.href === path) ?? -1;
+            const href = path.normalize('NFC');
+            const index = this.#book?.sections.findIndex((s) => s.href === href) ?? -1;
             if (index >= 0)
                 await this.#display(index, { fragment });
         }
@@ -121,6 +133,7 @@ export class EpubViewer extends EventTarget {
         this.#committed = ++this.#navigation;
         this.#book = undefined;
         this.#index = -1;
+        this.#before = undefined;
         this.#resizeObserver.disconnect();
         this.#input.destroy();
         this.#stage.remove();
@@ -226,8 +239,10 @@ export class EpubViewer extends EventTarget {
         if (!this.#book || this.#busy || this.#index < 0 || this.#pending)
             return;
         const page = this.#page + step;
-        if (page >= 0 && page < this.#pagination.pages)
+        if (page >= 0 && page < this.#pagination.pages) {
+            this.#committed = ++this.#navigation;
             return this.#showPage(page);
+        }
         const index = this.#neighbor(step);
         if (index !== undefined)
             return this.#display(index, { progress: step > 0 ? 0 : 1 });
@@ -236,8 +251,6 @@ export class EpubViewer extends EventTarget {
     async #seek(fraction) {
         const sizes = this.#sizes();
         const part = Math.min(Math.max(fraction, 0), 1);
-        if (this.#fixed)
-            return this.#display(Math.max(0, Math.ceil(part * sizes.length - 1e-6) - 1), {});
         const total = sizes.reduce((a, b) => a + b, 0);
         let rest = part * total;
         let index = 0;
@@ -246,14 +259,16 @@ export class EpubViewer extends EventTarget {
         await this.#display(index, { reach: sizes[index] ? rest / sizes[index] : 0 });
     }
     #sizes() {
-        return (this.#book?.sections ?? []).map((section) => (section.linear || this.#fixed ? section.size : 0));
+        return (this.#book?.sections ?? []).map((section) => (!section.linear ? 0 : this.#fixed ? 1 : section.size));
     }
     async #display(index, place) {
         const book = this.#book;
-        if (!book?.sections[index])
-            return;
-        const navigation = ++this.#navigation;
-        this.#busy = true;
+        if (book?.sections[index])
+            await (this.#latest = this.#navigate(book, index, place, ++this.#navigation));
+    }
+    async #navigate(book, index, place, navigation) {
+        if (navigation === this.#navigation)
+            this.#busy = true;
         try {
             const indices = this.#shownWith(index);
             const shown = !this.#emptied && indices.join() === this.#shown.join();
@@ -274,17 +289,28 @@ export class EpubViewer extends EventTarget {
                 })
                     .finally(blocked.stop);
                 const superseded = this.#committed !== navigation;
-                for (const frame of superseded ? frames : this.#frames)
+                const outdated = !superseded && this.#shownWith(index).join() !== indices.join();
+                for (const frame of superseded || outdated ? frames : this.#frames)
                     frame.parentElement.remove();
                 if (superseded || !docs)
                     return;
+                if (outdated)
+                    return await this.#navigate(book, index, place, navigation);
                 this.#frames = frames;
                 this.#emptied = false;
                 this.#index = indices[0];
                 this.#shown = indices;
-                docs.forEach((doc, i) => this.#setup(doc, indices[i]));
+                this.#before = undefined;
+                this.#pending = place;
+                for (const [i, doc] of docs.entries())
+                    if (this.#frames === frames && this.#book)
+                        this.#setup(doc, indices[i]);
+                if (this.#committed !== navigation)
+                    return;
             }
             this.#place(place);
+            if (this.#committed !== navigation)
+                return;
             const next = this.#neighbor(1);
             for (const i of next === undefined ? [] : this.#shownWith(next))
                 book.getUrl(book.sections[i].href).catch(() => { });
@@ -385,11 +411,13 @@ export class EpubViewer extends EventTarget {
         }
         const doc = this.#frame.contentDocument;
         scrollToPage(doc, this.#pagination, this.#page);
-        const anchor = this.#anchor ?? firstText(doc, this.#pagination);
+        const anchor = this.#anchor ?? firstText(doc, this.#pagination, this.#page);
         const progress = this.#page / this.#pagination.pages;
+        const navigation = this.#committed;
         this.#layout();
         this.#showPage(anchor ? pageOf(doc, this.#pagination, anchor) : Math.round(progress * this.#pagination.pages));
-        this.#anchor = anchor;
+        if (this.#committed === navigation)
+            this.#anchor = anchor;
     }
     #showPage(page) {
         const shown = Math.min(Math.max(page || 0, 0), this.#pagination.pages - 1);
@@ -401,6 +429,9 @@ export class EpubViewer extends EventTarget {
         const doc = e.currentTarget;
         if (this.#index < 0 || doc !== this.#frame.contentDocument || !this.#stage.offsetWidth)
             return;
+        const { width, height } = this.#frame.getBoundingClientRect();
+        if (Math.floor(this.#pagination.vertical ? height : width) !== this.#pagination.pageSize)
+            return;
         const page = scrolledPage(doc, this.#pagination);
         if (page !== this.#page && page >= 0 && page < this.#pagination.pages)
             this.#setPage(page);
@@ -411,10 +442,9 @@ export class EpubViewer extends EventTarget {
         const sizes = this.#sizes();
         const { pages } = this.#pagination;
         const total = sizes.reduce((a, b) => a + b, 0) || 1;
-        const before = sizes.slice(0, this.#index).reduce((a, b) => a + b, 0);
-        const fraction = this.#fixed
-            ? (this.#shown[this.#shown.length - 1] + 1) / sizes.length
-            : (before + (sizes[this.#index] * (page + 1)) / pages) / total;
+        const last = this.#shown[this.#shown.length - 1];
+        const before = sizes.slice(0, last).reduce((a, b) => a + b, 0);
+        const fraction = (before + (sizes[last] * (page + 1)) / pages) / total;
         const detail = { ...this.location, page, pages, fraction, rtl: this.#rtl, indices: [...this.#shown] };
         this.dispatchEvent(new CustomEvent('relocate', { detail }));
     }

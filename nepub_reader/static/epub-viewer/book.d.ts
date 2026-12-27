@@ -32,7 +32,8 @@ export interface TocItem {
 /**
  * Resolves `href` relative to the archive path `base`.
  * Returns "path#fragment" inside the archive, or undefined for external URLs (http:, mailto:, data:, ...)
- * and malformed ones.
+ * and malformed ones. The path is in composed characters (NFC), so that the references of a book to one
+ * file are the same, however each is written (が, or か and a mark). The archive finds either: see zip.ts.
  */
 export declare function resolvePath(href: string, base: string): string | undefined;
 export declare function openBook(source: BookSource): Promise<Book>;

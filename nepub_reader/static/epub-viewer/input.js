@@ -55,9 +55,9 @@ export class Input {
         this.#host[direction]().catch((error) => this.#host.dispatchEvent(new CustomEvent('error', { detail: { error } })));
     }
     #onKeydown = (e) => {
-        if (!this.#host.options.keyboard || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey)
+        if (!this.#host.options.keyboard || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey)
             return;
-        const target = e.target;
+        const target = (e.composedPath()[0] ?? e.target);
         if (target.closest?.('input, textarea, select, [contenteditable]'))
             return;
         if (e.key === ' ' && target.closest?.('button, summary'))
@@ -147,7 +147,7 @@ export class Input {
             return;
         e.preventDefault();
         const wheel = this.#wheel;
-        const now = performance.now();
+        const now = (e.view ?? this.#window).performance.timeOrigin + e.timeStamp;
         if (now - wheel.last > WHEEL_GESTURE_GAP)
             Object.assign(wheel, { x: 0, y: 0, turned: false });
         wheel.last = now;
