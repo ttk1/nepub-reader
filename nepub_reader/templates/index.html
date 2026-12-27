@@ -27,12 +27,15 @@
             <form action="/go" method="get" id="url-form">
                 <label class="section-heading" for="url-input">URL から開く</label>
                 <div class="form-row">
-                    <input type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" id="url-input" name="url" value="{{ url or '' }}" placeholder="https://ncode.syosetu.com/nXXXXXX/" required>
-                    <button type="submit">読む</button>
+                    <input type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" id="url-input" name="url" value="{{ url or '' }}" placeholder="https://ncode.syosetu.com/nXXXXXX/" aria-describedby="url-hint" required>
+                    <button type="submit">開く</button>
                 </div>
             </form>
-            {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
-            <p class="hint">小説家になろう・カクヨムの、作品ページか話のページの URL（作品ページの URL なら最初の話から開きます）</p>
+            {% if error %}
+            <p class="hint form-error" id="url-hint" role="alert">{{ error }}</p>
+            {% else %}
+            <p class="hint" id="url-hint">小説家になろう・カクヨムの、作品か話のページの URL（作品のページなら、最初の話から開きます）</p>
+            {% endif %}
         </section>
 
         <section class="shelf" aria-labelledby="history-heading">
@@ -41,7 +44,6 @@
                 <span class="history-count" id="history-count"></span>
                 <input type="search" id="history-search" class="history-search" placeholder="作品名で絞り込む" aria-label="読書履歴を作品名で絞り込む" autocomplete="off" hidden>
             </div>
-            <p class="history-message" id="history-message" role="status"></p>
             <ul class="history-list" id="history-list"></ul>
             <button type="button" class="history-more" id="history-more" hidden></button>
             <p class="history-actions">
@@ -68,6 +70,9 @@
     <footer class="site-footer">
         本ツールは個人利用を想定しています
     </footer>
+
+    <!-- 履歴の削除や取り込みの結果（index.js） -->
+    <p class="notice" id="notice" role="status"></p>
 
     <script type="module" src="/static/index.js"></script>
 </body>

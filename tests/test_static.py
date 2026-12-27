@@ -3,6 +3,7 @@
 別々のファイルに同じ値を書いている箇所（読み込みの都合で共有できないもの）が、片方だけ変わるのを防ぐ。
 """
 
+import itertools
 import json
 import re
 import unittest
@@ -57,9 +58,9 @@ class ThemeTest(unittest.TestCase):
         self.assertEqual((manifest["background_color"], manifest["theme_color"]), (background, background))
 
 
-class BrandColorTest(unittest.TestCase):
-    def test_brand_color_stands_out_from_the_page_in_every_theme(self):
-        # アイコンの朱（--brand）は、見出しの印の線と、進み具合の線に使っていて、テーマごとに色を書いている。
+class ContrastTest(unittest.TestCase):
+    def test_lines_stand_out_from_the_page_in_every_theme(self):
+        # アイコンの朱（--brand。見出しの印の線と、進み具合の線）と、入力欄・ボタンの枠（--control-border）は、テーマごとに色を書いている。
         # 背景を変えたときに見えにくいまま残らないように、どのテーマでも、ページの背景（--bg）と、進み具合の線を置く
         # 面（--surface）に対して 3:1 以上（文字でない図の目安）であることを確かめる
         def luminance(color: str) -> float:
@@ -71,11 +72,10 @@ class BrandColorTest(unittest.TestCase):
         for theme in ["light", "sepia", "dark"]:
             selector = ":root {" if theme == "light" else f':root[data-theme="{theme}"] {{'
             block = css[css.index(selector) :].split("}")[0]
-            brand = luminance(re.search(r"--brand: (#[0-9a-f]{6});", block)[1])
-            for name in ["--bg", "--surface"]:
-                background = luminance(re.search(rf"{name}: (#[0-9a-f]{{6}});", block)[1])
-                lighter, darker = max(brand, background), min(brand, background)
-                self.assertGreaterEqual((lighter + 0.05) / (darker + 0.05), 3, f"{theme} {name}")
+            for line, name in itertools.product(["--brand", "--control-border"], ["--bg", "--surface"]):
+                color, background = (luminance(re.search(rf"{n}: (#[0-9a-f]{{6}});", block)[1]) for n in (line, name))
+                lighter, darker = max(color, background), min(color, background)
+                self.assertGreaterEqual((lighter + 0.05) / (darker + 0.05), 3, f"{theme} {line} {name}")
 
 
 class PageMarginTest(unittest.TestCase):

@@ -61,6 +61,10 @@ def _get_page(url: str) -> str:
         _last_fetch = time.monotonic()
 
 
+class IllustrationError(Exception):
+    """取得し直した話の挿絵が取れなかった（前のキャッシュには挿絵がある）"""
+
+
 class Adjacent(TypedDict):
     """前後の話（ないときは None）。カクヨムはエピソード ID。なろうは短編のときだけ返し、どちらも None"""
 
@@ -94,8 +98,8 @@ def parse_url(url: str) -> tuple[str, str, str | None] | None:
         return "narou", match[1].lower(), None
     if match := NAROU_URL_PATTERN.fullmatch(url):
         # なろうの作品 ID は大文字・小文字を区別しないので、キャッシュ・履歴が分かれないよう小文字にそろえる
-        # 話数の先頭の 0 も同じ理由で取る
-        return "narou", match[1].lower(), match[2] and match[2].lstrip("0")
+        # 話数の先頭の 0 も同じ理由で取る（0 だけなら 0 のまま。作品ページの URL と区別し、無効な話として断る）
+        return "narou", match[1].lower(), match[2] and (match[2].lstrip("0") or "0")
     if match := KAKUYOMU_URL_PATTERN.fullmatch(url):
         return "kakuyomu", match[1], match[2]
     return None
@@ -105,28 +109,64 @@ def first_episode(site: str, novel_id: str) -> str | None:
     """作品の最初の話。カクヨムは作品のページを取得して調べる（話がなければ None）"""
     if site == "narou":
         return "1"
-    parser = KakuyomuIndexParser()
     with _fetch_lock:
-        parser.feed(_get_page(f"https://kakuyomu.jp/works/{novel_id}"))
-    return next((episode["id"] for chapter in parser.chapters for episode in chapter["episodes"]), None)
+        return next(iter(_kakuyomu_episode_ids(novel_id)), None)
 
 
-def get_epub(site: str, novel_id: str, episode: str) -> tuple[Path, Adjacent | None]:
+def _kakuyomu_episode_ids(work_id: str) -> list[str]:
+    """カクヨムの作品ページの目次にある話（_fetch_lock を取ってから呼ぶ）"""
+    parser = KakuyomuIndexParser()
+    parser.feed(_get_page(f"https://kakuyomu.jp/works/{work_id}"))
+    return [episode["id"] for chapter in parser.chapters for episode in chapter["episodes"]]
+
+
+def get_epub(site: str, novel_id: str, episode: str, *, refresh: bool = False) -> tuple[Path, Adjacent | None]:
     """1 話分の EPUB のパスを返す。キャッシュになければ元サイトから取得して作る
 
     カクヨムは前後の話も返す。なろうは話数 ±1 なので None だが、短編（話に分かれていない作品。
     1 話として扱う）のときは、前後の話がないことを返す。
+    refresh なら、キャッシュがあっても取得し直す（改稿、挿絵が取れなかった話、話数がずれた話のため）。
+    取得できなければ例外にし、前のキャッシュはそのまま残す。前のキャッシュにある挿絵が、今回は取れなかったときも同じ
+    （IllustrationError）。
     """
+    if refresh:
+        return _fetch(site, novel_id, episode, refresh=True)
     # キャッシュ済みの話は、ほかの話の取得を待たずに返す
     return _cached(site, novel_id, episode) or _fetch(site, novel_id, episode)
 
 
 def refresh_kakuyomu_adjacent(work_id: str, episode_id: str) -> Adjacent:
-    """カクヨムの話のページを取得し直して、前後の話を最新にする（本文の EPUB はそのまま使う）"""
+    """カクヨムの話のページを取得し直して、前後の話を最新にする（本文の EPUB はそのまま使う）
+
+    その話が元サイトで削除されていたら、覚えている前後の話を手がかりに、作品の目次から探す。
+    """
     with _fetch_lock:
-        adjacent = _extract_adjacent(_get_page(_episode_url("kakuyomu", work_id, episode_id)))
+        try:
+            adjacent = _extract_adjacent(_get_page(_episode_url("kakuyomu", work_id, episode_id)))
+        except urllib.error.HTTPError as e:
+            known = _read_adjacent("kakuyomu", work_id, episode_id)
+            if e.code != 404 or not known:
+                raise
+            if not (known["prev"] or known["next"]):
+                raise  # 手がかりがないので、目次を取得しても決められない
+            # 目次の更新が遅れていて、削除された話がまだ載っていることがある（除かないと、自分自身が次の話になる）
+            found = _find_adjacent(known, [id for id in _kakuyomu_episode_ids(work_id) if id != episode_id])
+            if not found:
+                raise
+            adjacent = found
         _write_adjacent("kakuyomu", work_id, episode_id, adjacent)
     return adjacent
+
+
+def _find_adjacent(known: Adjacent, episode_ids: list[str]) -> Adjacent | None:
+    """目次にない（削除された）話の前後の話を、覚えていた前後の話から決める。どちらも目次になければ None"""
+    if known["prev"] in episode_ids:
+        following = episode_ids.index(known["prev"]) + 1
+        return {"prev": known["prev"], "next": episode_ids[following] if following < len(episode_ids) else None}
+    if known["next"] in episode_ids:
+        following = episode_ids.index(known["next"])
+        return {"prev": episode_ids[following - 1] if following else None, "next": known["next"]}
+    return None
 
 
 def remove_old_caches() -> None:
@@ -184,11 +224,20 @@ def _episode_url(site: str, novel_id: str, episode: str) -> str:
     return f"https://kakuyomu.jp/works/{novel_id}/episodes/{episode}"
 
 
+def _is_readable(path: Path) -> bool:
+    """EPUB（ZIP）として、中のファイルまで読めるか（途中で切れたファイルや、中身の壊れたファイルでないか）"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return zf.testzip() is None
+    except Exception:  # 壊れ方によって、zipfile はいろいろな例外を投げる
+        return False
+
+
 def _cached(site: str, novel_id: str, episode: str) -> tuple[Path, Adjacent | None] | None:
     path = _cache_path(site, novel_id, episode)
-    # 途中で切れたファイルなど、EPUB として読めないものは、キャッシュがないものとして作り直す
+    # EPUB として読めないものは、キャッシュがないものとして作り直す
     # （そのまま返すと、リーダーは何度やり直しても開けない）
-    if not zipfile.is_zipfile(path):
+    if not _is_readable(path):
         return None
     # 読まれた話の更新時刻を新しくして、_prune_cache で後回しにする。
     # 変えられなくても（読み取り専用のキャッシュなど）、あるものは使う
@@ -201,21 +250,23 @@ def _cached(site: str, novel_id: str, episode: str) -> tuple[Path, Adjacent | No
     return (path, adjacent) if adjacent else None
 
 
-def _fetch(site: str, novel_id: str, episode: str) -> tuple[Path, Adjacent | None]:
+def _fetch(site: str, novel_id: str, episode: str, *, refresh: bool = False) -> tuple[Path, Adjacent | None]:
     with _fetch_lock:
         # 待っている間に、ほかのリクエストが同じ話を作り終えていることがある
-        if cached := _cached(site, novel_id, episode):
+        if not refresh and (cached := _cached(site, novel_id, episode)):
             return cached
 
+        path = _cache_path(site, novel_id, episode)
+        keep_images = refresh and _has_images(path)
         adjacent = None
         try:
             page = _get_page(_episode_url(site, novel_id, episode))
-            parser = _parse_episode(site, page)
+            parser = _parse_episode(site, page, keep_images=keep_images)
         except urllib.error.HTTPError as e:
             if not (site == "narou" and episode == "1" and e.code == 404):
                 raise
             # なろうの短編は話のページがなく、作品ページに本文がある。1 話として扱う
-            short_story = _fetch_narou_short_story(novel_id)
+            short_story = _fetch_narou_short_story(novel_id, keep_images=keep_images)
             if not short_story:
                 raise
             page, parser = short_story
@@ -224,29 +275,47 @@ def _fetch(site: str, novel_id: str, episode: str) -> tuple[Path, Adjacent | Non
         if not parser.paragraphs:
             raise ValueError("本文を抽出できませんでした")
 
-        path = _cache_path(site, novel_id, episode)
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write_episode_epub(path, site, novel_id, episode, _novel_title(site, page, parser) or novel_id, parser)
         if site == "kakuyomu":
             adjacent = _extract_adjacent(page)
+        # EPUB を別名で作り終えてから、前後の話 → EPUB の順に置き換える: EPUB を作れなければ、前のキャッシュは
+        # 前後の話ごとそのまま残る。順番が逆だと、間で止まって EPUB だけが残ったときに、短編が連載として扱われる
+        new_path = path.with_suffix(".new.tmp")
+        _write_episode_epub(new_path, site, novel_id, episode, _novel_title(site, page, parser) or novel_id, parser)
         if adjacent:
             _write_adjacent(site, novel_id, episode, adjacent)
+        else:
+            # 短編だった作品が連載になっていたら、前の「前後の話はない」を残さない
+            _adjacent_path(site, novel_id, episode).unlink(missing_ok=True)
+        new_path.replace(path)
         _prune_cache()
         return path, adjacent
 
 
-def _fetch_narou_short_story(novel_id: str) -> tuple[str, NarouEpisodeParser] | None:
+def _has_images(path: Path) -> bool:
+    """キャッシュの EPUB に挿絵が入っているか（キャッシュがない、読めないときは False）"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return any(name.startswith("src/image/") for name in zf.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _fetch_narou_short_story(novel_id: str, *, keep_images: bool) -> tuple[str, NarouEpisodeParser] | None:
     """なろうの作品ページを話として読む。本文があれば短編（連載の作品ページには本文がない）"""
     try:
         page = _get_page(f"https://ncode.syosetu.com/{novel_id}/")
     except urllib.error.HTTPError:
         return None  # 作品そのものがない
-    parser = _parse_episode("narou", page)
+    parser = _parse_episode("narou", page, keep_images=keep_images)
     return (page, parser) if parser.paragraphs else None
 
 
-def _parse_episode(site: str, page: str) -> NarouEpisodeParser:
-    """話のページを nepub のパーサーに読ませる"""
+def _parse_episode(site: str, page: str, *, keep_images: bool) -> NarouEpisodeParser:
+    """話のページを nepub のパーサーに読ませる
+
+    keep_images なら、挿絵が取れないときに、挿絵なしにはせず IllustrationError にする。
+    """
     if site == "kakuyomu":
         parser = KakuyomuEpisodeParser(convert_tcy=True)
         parser.feed(page)
@@ -256,6 +325,8 @@ def _parse_episode(site: str, page: str) -> NarouEpisodeParser:
         parser = NarouEpisodeParser(include_images=True, convert_tcy=True)
         parser.feed(page)
     except Exception as e:
+        if keep_images:
+            raise IllustrationError(str(e)) from e
         # 挿絵が取れない（削除された、想定しない形式、など）ときは、挿絵なしで読めるようにする。
         # 話のページは取れているので、ここでのエラーを「話がない」として扱わない
         logging.warning(f"挿絵を取り込めなかったので、挿絵なしで作ります: {e}")

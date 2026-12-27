@@ -11,12 +11,21 @@ noscript p { margin: 0; padding: 16px; font: 14px/1.6 system-ui, sans-serif; }
 #reader { height: 100vh; height: 100dvh; }
 
 .epub-reader .toolbar > button:disabled { opacity: 0.35; cursor: default; background: none; }
-/* 話を開くまでは、元ページへのリンクの行き先がない */
-.epub-reader .toolbar > .source:not([href]) { display: none; }
-/* 狭い画面では「前の話」「次の話」を「前話」「次話」にし、元ページへのリンクを隠して、作品名の場所を空ける */
+/* 話を開くまでは、元ページへのリンクの行き先がない。場所は空けておく（現れたときに、隣のボタンが動かないように） */
+.epub-reader .toolbar > .source:not([href]) { visibility: hidden; }
+/* 狭い画面では「前の話」「次の話」を「前話」「次話」にし、たまにしか使わないものを隠して、作品名の場所を空ける */
+@media (max-width: 800px) {
+    .epub-reader .toolbar > .refresh { display: none; }
+}
 @media (max-width: 600px) {
     .epub-reader .toolbar .wide,
     .epub-reader .toolbar > .source { display: none; }
+}
+/* 縦向きのスマートフォンでは、作品名と話タイトルを 2 段目に置いて、幅いっぱいに出す（1 段では 4 文字ほどしか入らない） */
+@media (max-width: 480px) and (min-height: 440px) {
+    #reader > .toolbar { flex-wrap: wrap; row-gap: 0; padding: 2px 8px 10px; }
+    .epub-reader .toolbar > .next-episode { margin-right: auto; }
+    .epub-reader .toolbar > .title { order: 1; flex: 1 0 100%; box-sizing: border-box; padding: 0 10px; text-align: left; }
 }
 
 /* ツールバーは、ページの上に重ねて出す（reader.js が出し入れする）。ページはいつも画面いっぱいで、ツールバーを出しても
@@ -82,6 +91,7 @@ noscript p { margin: 0; padding: 16px; font: 14px/1.6 system-ui, sans-serif; }
     right: 16px;
     bottom: 24px;
     width: fit-content;
+    max-width: 36em;
     margin: 0 auto;
     z-index: 10;
     display: flex;
@@ -92,9 +102,10 @@ noscript p { margin: 0; padding: 16px; font: 14px/1.6 system-ui, sans-serif; }
     border: 1px solid rgb(128 128 128 / 0.4);
     /* 1 行のときは両端が丸くなり、長い文が折れたときは角の丸い四角になる */
     border-radius: 20px;
-    background: rgb(32 32 32 / 0.92);
+    background: #262626; /* 透かすと、下の本文の文字と重なって読みにくい */
     color: #f0f0f0;
     font: 14px/1.4 system-ui, sans-serif;
+    overflow-wrap: anywhere;
     box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
     /* 下にあるページのクリック（ページ送り）を妨げない */
     pointer-events: none;
@@ -106,7 +117,9 @@ noscript p { margin: 0; padding: 16px; font: 14px/1.6 system-ui, sans-serif; }
     #status { animation: status-in 0.15s ease-out; }
 }
 #status button {
-    padding: 4px 12px;
+    min-height: 34px;
+    margin-right: -8px; /* 角の丸みにそろえて、右の端に寄せる */
+    padding: 4px 14px;
     border: 1px solid rgb(255 255 255 / 0.5);
     border-radius: 999px;
     background: none;
@@ -118,6 +131,8 @@ noscript p { margin: 0; padding: 16px; font: 14px/1.6 system-ui, sans-serif; }
     pointer-events: auto;
 }
 #status button:hover { background: rgb(255 255 255 / 0.15); }
+#status button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (pointer: coarse) { #status button { min-height: 40px; } }
 
 /* ---- 広い画面 ---- */
 /* 4K のディスプレイやテレビでは、ツールバーと知らせが小さく見える（本文は、利用者が決めた文字サイズで表示される）。

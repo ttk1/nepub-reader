@@ -133,10 +133,11 @@ def read_episode(site: str, novel_id: str, episode: str):
     return render_template("reader.html", modules=READER_MODULES)
 
 
-@app.route("/epub/<site>/<novel_id>/<episode>")
+@app.route("/epub/<site>/<novel_id>/<episode>", methods=["GET", "POST"])
 def episode_epub(site: str, novel_id: str, episode: str):
     """1 話分の EPUB を返す（なければ取得・生成してキャッシュする）
 
+    POST なら、キャッシュがあっても元サイトから取得し直す。
     カクヨムは前後の話の ID をヘッダーで返す。なろうは話数 ±1 なので返さないが、
     短編のときだけ、前後の話がないことを（空の）ヘッダーで返す。
     """
@@ -144,7 +145,9 @@ def episode_epub(site: str, novel_id: str, episode: str):
         return "無効な URL です", 404
     target = f"{site}/{novel_id}/{episode}"
     try:
-        path, adjacent = episodes.get_epub(site, novel_id, episode)
+        path, adjacent = episodes.get_epub(site, novel_id, episode, refresh=request.method == "POST")
+        # ここで開く（キャッシュの整理と重なって、直前に消されていることがある）
+        response = send_file(path, mimetype="application/epub+zip")
     # HTTPError は OSError のサブクラスなので先に捕まえる
     except urllib.error.HTTPError as e:
         logging.error(f"話の取得エラー: {target}, status={e.code}")
@@ -154,11 +157,13 @@ def episode_epub(site: str, novel_id: str, episode: str):
     except OSError as e:
         logging.error(f"話の取得エラー: {target}, error={e}")
         return "話の取得に失敗しました", 502
+    except episodes.IllustrationError as e:
+        logging.error(f"挿絵の取得エラー: {target}, error={e}")
+        return "挿絵を取得できなかったので、前に取得した内容のままにしました", 502
     except Exception:
         logging.exception(f"EPUB 生成エラー: {target}")
         return "EPUB の生成に失敗しました", 500
 
-    response = send_file(path, mimetype="application/epub+zip")
     if adjacent:
         response.headers["X-Prev-Episode"] = adjacent["prev"] or ""
         response.headers["X-Next-Episode"] = adjacent["next"] or ""
@@ -172,6 +177,11 @@ def check_kakuyomu_next_episode(work_id: str, episode_id: str):
         return jsonify({"error": "無効な URL です"}), 404
     try:
         adjacent = episodes.refresh_kakuyomu_adjacent(work_id, episode_id)
+    except urllib.error.HTTPError as e:
+        logging.error(f"最新話チェックエラー: kakuyomu/{work_id}/{episode_id}, status={e.code}")
+        if e.code == 404:
+            return jsonify({"error": "この話が元サイトで見つかりません（削除された可能性があります）"}), 404
+        return jsonify({"error": "最新話の確認に失敗しました"}), 502
     except Exception:
         logging.exception(f"最新話チェックエラー: kakuyomu/{work_id}/{episode_id}")
         return jsonify({"error": "最新話の確認に失敗しました"}), 502

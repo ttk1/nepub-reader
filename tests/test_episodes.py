@@ -62,6 +62,8 @@ class ParseUrlTest(unittest.TestCase):
         self.assertEqual(episodes.parse_url("https://ncode.syosetu.com/n1234ab/12/"), ("narou", "n1234ab", "12"))
         self.assertEqual(episodes.parse_url(" https://ncode.syosetu.com/N1234AB/ "), ("narou", "n1234ab", None))
         self.assertEqual(episodes.parse_url("http://ncode.syosetu.com/n1234ab/012"), ("narou", "n1234ab", "12"))
+        # 作品ページの URL（1 話から開く）と取り違えない
+        self.assertEqual(episodes.parse_url("https://ncode.syosetu.com/n1234ab/0/"), ("narou", "n1234ab", "0"))
 
     def test_kakuyomu(self):
         self.assertEqual(episodes.parse_url("https://kakuyomu.jp/works/100/episodes/200"), ("kakuyomu", "100", "200"))
@@ -292,6 +294,66 @@ class GetEpubTest(CacheTestCase):
             episodes.get_epub("narou", "n1234ab", "2")
 
 
+class RefreshTest(CacheTestCase):
+    URL = "https://ncode.syosetu.com/n1234ab/12/"
+
+    def test_revised_episode_replaces_the_cache(self):
+        self.pages[self.URL] = NAROU_PAGE
+        episodes.get_epub("narou", "n1234ab", "12")
+        self.pages[self.URL] = NAROU_PAGE.replace("本文です。", "改稿した本文です。")
+        path, _ = episodes.get_epub("narou", "n1234ab", "12", refresh=True)
+        self.assertIn("改稿した本文です。", read_epub(path, "src/text/12.xhtml"))
+        episodes.get_epub("narou", "n1234ab", "12")
+        self.assertEqual(len(self.fetched), 2)
+
+    def test_cache_stays_when_the_episode_cannot_be_fetched(self):
+        # 削除された話や、メンテナンス中のページで、読めていた話を失わない
+        self.pages[self.URL] = NAROU_PAGE
+        path, _ = episodes.get_epub("narou", "n1234ab", "12")
+        for page in [urllib.error.HTTPError("", 404, "Not Found", None, None), "<html><title>メンテナンス</title></html>"]:
+            self.pages[self.URL] = page
+            with self.assertRaises((urllib.error.HTTPError, ValueError)):
+                episodes.get_epub("narou", "n1234ab", "12", refresh=True)
+        self.assertIn("本文です。", read_epub(path, "src/text/12.xhtml"))
+        fetched = len(self.fetched)
+        episodes.get_epub("narou", "n1234ab", "12")
+        self.assertEqual(len(self.fetched), fetched)
+
+    def test_cache_stays_as_it_was_when_the_epub_cannot_be_written(self):
+        # 短編が連載になった後の再取得で、EPUB を書けなかった。前後の話だけが新しくなって、短編が連載として扱われない
+        self.pages["https://ncode.syosetu.com/n1234ab/1/"] = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        self.pages["https://ncode.syosetu.com/n1234ab/"] = NAROU_SHORT_STORY_PAGE
+        before = episodes.get_epub("narou", "n1234ab", "1")
+        self.pages["https://ncode.syosetu.com/n1234ab/1/"] = NAROU_PAGE
+        with mock.patch.object(episodes, "write_epub", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            episodes.get_epub("narou", "n1234ab", "1", refresh=True)
+        self.assertEqual(episodes.get_epub("narou", "n1234ab", "1"), before)
+
+    def test_illustrations_are_kept_when_they_cannot_be_fetched_again(self):
+        image_url = "//12345.mitemin.net/userpageimage/viewimagebig/icode/i678901/"
+        image = {"id": "0123abcd", "name": "0123abcd.png", "type": "image/png", "data": b"png"}
+        self.pages[self.URL] = NAROU_PAGE.replace('<p id="L2">', f'<p id="L3"><img src="{image_url}"></p><p id="L2">')
+        with mock.patch("nepub.parser.narou.get_image", return_value=image):
+            path, _ = episodes.get_epub("narou", "n1234ab", "12")
+        epub = path.read_bytes()
+        with mock.patch("nepub.parser.narou.get_image", side_effect=OSError("timeout")), self.assertRaises(episodes.IllustrationError):
+            episodes.get_epub("narou", "n1234ab", "12", refresh=True)
+        self.assertEqual(path.read_bytes(), epub)
+        # 作者が挿絵を外したのなら、挿絵のない話に置き換える
+        self.pages[self.URL] = NAROU_PAGE
+        episodes.get_epub("narou", "n1234ab", "12", refresh=True)
+        self.assertNotEqual(path.read_bytes(), epub)
+
+    def test_short_story_that_became_a_series(self):
+        self.pages["https://ncode.syosetu.com/n1234ab/1/"] = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        self.pages["https://ncode.syosetu.com/n1234ab/"] = NAROU_SHORT_STORY_PAGE
+        episodes.get_epub("narou", "n1234ab", "1")
+        self.pages["https://ncode.syosetu.com/n1234ab/1/"] = NAROU_PAGE
+        path, adjacent = episodes.get_epub("narou", "n1234ab", "1", refresh=True)
+        self.assertIsNone(adjacent)
+        self.assertEqual(episodes.get_epub("narou", "n1234ab", "1"), (path, None))
+
+
 class FetchIntervalTest(CacheTestCase):
     def test_pages_are_fetched_with_an_interval(self):
         for episode in ["1", "2"]:
@@ -342,6 +404,29 @@ class CacheMaintenanceTest(CacheTestCase):
         self.assertEqual(len(self.fetched), 2)
         self.assertTrue(zipfile.is_zipfile(path))
 
+    def test_cache_with_broken_content_is_made_again(self):
+        # ZIP の末尾の一覧は無事で、中身だけが壊れたファイル
+        self.pages["https://ncode.syosetu.com/n1234ab/12/"] = NAROU_PAGE
+        path, _ = episodes.get_epub("narou", "n1234ab", "12")
+        data = bytearray(path.read_bytes())
+        with zipfile.ZipFile(path) as zf:
+            start = zf.getinfo("src/text/12.xhtml").header_offset + 60
+        data[start : start + 20] = b"\xff" * 20
+        path.write_bytes(data)
+        self.assertTrue(zipfile.is_zipfile(path))
+
+        episodes.get_epub("narou", "n1234ab", "12")
+        self.assertEqual(len(self.fetched), 2)
+        self.assertIn("本文です。", read_epub(path, "src/text/12.xhtml"))
+
+    def test_short_story_is_not_left_without_its_adjacent_file(self):
+        # 書いている途中で止まっても、EPUB だけが残って連載として扱われることがない
+        self.pages["https://ncode.syosetu.com/n1234ab/1/"] = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        self.pages["https://ncode.syosetu.com/n1234ab/"] = NAROU_SHORT_STORY_PAGE
+        with mock.patch.object(episodes, "_write_adjacent", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            episodes.get_epub("narou", "n1234ab", "1")
+        self.assertEqual(list(self.cache_dir.rglob("*.epub")), [])
+
     def test_cache_is_used_even_if_it_cannot_be_touched(self):
         # 読み取り専用のキャッシュなど。更新時刻を変えられなくても、あるものは使う
         self.pages["https://ncode.syosetu.com/n1234ab/12/"] = NAROU_PAGE
@@ -387,6 +472,51 @@ class KakuyomuTest(CacheTestCase):
         # 更新時刻では確かめない（読むたびに新しくしているので変わる）
         self.assertEqual(path.read_bytes(), epub)
         self.assertEqual(len(self.fetched), 2)  # 最初の取得と、再確認の 1 回だけ
+
+    def test_next_of_a_deleted_episode_is_found_in_the_index(self):
+        # 読んだ話が、その後に元サイトで削除された。目次には 200 と 201 がある
+        self.pages["https://kakuyomu.jp/works/100"] = KAKUYOMU_WORK_PAGE
+        not_found = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        for deleted, page, expected in [
+            ("250", KAKUYOMU_PAGE.replace("/episodes/199", "/episodes/200").replace("/episodes/201", "/episodes/none"), {"prev": "200", "next": "201"}),
+            ("260", KAKUYOMU_PAGE.replace("/episodes/199", "/episodes/201").replace("/episodes/201\" class=\"x\" id", "/episodes/none\" class=\"x\" id"), {"prev": "201", "next": None}),
+            ("270", KAKUYOMU_PAGE.replace("/episodes/201", "/episodes/200"), {"prev": None, "next": "200"}),
+        ]:
+            url = f"https://kakuyomu.jp/works/100/episodes/{deleted}"
+            self.pages[url] = page
+            episodes.get_epub("kakuyomu", "100", deleted)
+            self.pages[url] = not_found
+            self.assertEqual(episodes.refresh_kakuyomu_adjacent("100", deleted), expected, deleted)
+            self.assertEqual(episodes.get_epub("kakuyomu", "100", deleted)[1], expected, deleted)
+
+    def test_deleted_episode_still_in_the_index_is_not_its_own_next(self):
+        # 削除された 201 が、目次にはまだ載っている
+        self.pages["https://kakuyomu.jp/works/100"] = KAKUYOMU_WORK_PAGE
+        url = "https://kakuyomu.jp/works/100/episodes/201"
+        self.pages[url] = KAKUYOMU_PAGE.replace("/episodes/201", "/episodes/none").replace("/episodes/199", "/episodes/200")
+        episodes.get_epub("kakuyomu", "100", "201")
+        self.pages[url] = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        self.assertEqual(episodes.refresh_kakuyomu_adjacent("100", "201"), {"prev": "200", "next": None})
+
+    def test_index_is_not_fetched_without_any_known_neighbor(self):
+        url = "https://kakuyomu.jp/works/100/episodes/300"
+        self.pages[url] = KAKUYOMU_PAGE.replace("/episodes/201", "/episodes/none").replace("/episodes/199", "/episodes/none")
+        episodes.get_epub("kakuyomu", "100", "300")
+        self.pages[url] = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            episodes.refresh_kakuyomu_adjacent("100", "300")
+        self.assertEqual(self.fetched, [url, url])
+
+    def test_deleted_episode_without_known_neighbors(self):
+        self.pages["https://kakuyomu.jp/works/100"] = KAKUYOMU_WORK_PAGE
+        url = "https://kakuyomu.jp/works/100/episodes/300"
+        self.pages[url] = KAKUYOMU_PAGE.replace("/episodes/201", "/episodes/301")  # 前後の話も目次にない
+        _, adjacent = episodes.get_epub("kakuyomu", "100", "300")
+        self.pages[url] = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            episodes.refresh_kakuyomu_adjacent("100", "300")
+        # 覚えている前後の話は消さない
+        self.assertEqual(episodes.get_epub("kakuyomu", "100", "300")[1], adjacent)
 
     def test_first_episode(self):
         self.pages["https://kakuyomu.jp/works/100"] = KAKUYOMU_WORK_PAGE

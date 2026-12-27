@@ -1,5 +1,5 @@
 // トップページ。直前に読んでいた作品（続きを読む）と、読書履歴の一覧・絞り込み・削除・エクスポート・インポート。
-import { MAX_HISTORY, getHistory, mergeHistory, novelKey, sanitizeHistoryItem, saveHistory, searchHistory } from './history.js'
+import { HISTORY_KEY, MAX_HISTORY, getHistory, mergeHistory, novelKey, sanitizeHistoryItem, saveHistory, searchHistory } from './history.js'
 import { novelUrl, siteName } from './sites.js'
 
 const resume = document.getElementById('resume')
@@ -7,11 +7,15 @@ const list = document.getElementById('history-list')
 const count = document.getElementById('history-count')
 const searchInput = /** @type {HTMLInputElement} */ (document.getElementById('history-search'))
 const moreButton = document.getElementById('history-more')
-const message = document.getElementById('history-message')
+const notice = document.getElementById('notice')
 const exportButton = document.getElementById('history-export')
 const clearButton = document.getElementById('history-clear')
 const importButton = document.getElementById('history-import')
 const importInput = /** @type {HTMLInputElement} */ (document.getElementById('history-import-file'))
+const form = document.getElementById('url-form')
+const urlInput = /** @type {HTMLInputElement} */ (document.getElementById('url-input'))
+const urlHint = document.getElementById('url-hint')
+const submitButton = /** @type {HTMLButtonElement} */ (form.querySelector('button[type="submit"]'))
 
 const icon = (paths) =>
   `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`
@@ -26,15 +30,15 @@ const el = (tag, props, ...children) => {
 }
 
 // 知らせを出しておく時間。「元に戻す」を押すのに十分で、いつまでも残らない長さ
-const MESSAGE_MS = 12000
-let messageTimer
+const NOTICE_MS = 12000
+let noticeTimer
 
-/** 操作の結果を履歴の上に出す（しばらくすると消える）。action は一緒に出すボタン { label, run } */
+/** 操作の結果を画面の下に重ねて出す（一覧は動かさない。しばらくすると消える）。action は一緒に出すボタン { label, run } */
 function notify(text, action) {
-  clearTimeout(messageTimer)
-  message.replaceChildren(...(text ? [text] : []))
-  if (action) message.append(el('button', { type: 'button', className: 'quiet', textContent: action.label, onclick: action.run }))
-  if (text) messageTimer = setTimeout(() => message.replaceChildren(), MESSAGE_MS)
+  clearTimeout(noticeTimer)
+  notice.replaceChildren(...(text ? [el('span', { textContent: text })] : []))
+  if (action) notice.append(el('button', { type: 'button', textContent: action.label, onclick: action.run }))
+  if (text) noticeTimer = setTimeout(() => notice.replaceChildren(), NOTICE_MS)
 }
 
 function formatDate(isoString) {
@@ -152,7 +156,28 @@ function historyItem(item) {
     // 読み始めていない話（0%）には線を出さない（空の線は、区切りの線のように見える）
     el('span', { className: 'history-meta' }, el('span', { textContent: formatDate(item.last_accessed) }), ...(percent ? [progressBar(percent)] : [])),
   )
-  return el('li', { className: 'history-item' }, link, itemActions(item))
+  const element = el('li', { className: 'history-item' }, link, itemActions(item))
+  element.dataset.key = novelKey(item)
+  return element
+}
+
+/** 一覧の中のフォーカスを覚えて、一覧を作り直した後に戻す関数を返す（同じ作品の同じ操作へ。なくなっていたら、同じ場所の作品へ） */
+function keepListFocus(deletedKey) {
+  const focused = document.activeElement
+  const row = /** @type {HTMLElement | null} */ (focused.closest('.history-item'))
+  if (!row || !list.contains(row)) return () => {}
+  const index = [...list.children].indexOf(row)
+  const control = [...row.querySelectorAll('a, button')].indexOf(focused)
+  return () => {
+    const rows = /** @type {HTMLElement[]} */ ([...list.querySelectorAll('.history-item')])
+    const same = rows.find((other) => other.dataset.key === row.dataset.key)
+    const target = same ?? rows[Math.min(index, rows.length - 1)]
+    // 別の作品の削除ボタンへ移すのは、続けて削除しているときだけ。ほかのタブの操作で一覧が変わったときは、作品のリンクへ
+    // （気付かずに Enter を押して、別の作品を消さないように）
+    const kept = same || row.dataset.key === deletedKey ? control : 0
+    const next = /** @type {HTMLElement} */ (target?.querySelectorAll('a, button')[kept] ?? resume.querySelector('a') ?? urlInput)
+    next.focus({ preventScroll: true })
+  }
 }
 
 // 一覧に一度に出す数（履歴が多くても、ページを開くのが遅くならないように）。「さらに表示」で増やす
@@ -161,13 +186,16 @@ let shown = PAGE_SIZE
 // 絞り込みの欄を出す件数。少ないうちは、目で探せる
 const SEARCH_FROM = 8
 
-function renderHistory() {
+/** 履歴を表示する。deletedKey は、いま利用者が削除した作品（novelKey） */
+function renderHistory(deletedKey = '') {
   const history = getHistory()
   // カードは作り直すので、フォーカスがその中にあったら、作り直した後のカードへ戻す
   // （「戻る」で戻ってきたときや、カードの作品を削除したときに、フォーカスがなくならないように）
   const focusedResume = resume.contains(document.activeElement)
   renderResume(history[0])
-  if (focusedResume) resume.querySelector('a')?.focus()
+  if (focusedResume) /** @type {HTMLElement} */ (resume.querySelector('a') ?? urlInput).focus()
+  // 続きを読めるときは、そちらを主にする。履歴がないときは、URL を開くボタンを目立たせる（index.css）
+  form.classList.toggle('primary', history.length === 0)
   searchInput.hidden = history.length <= SEARCH_FROM
   if (searchInput.hidden) searchInput.value = ''
   const query = searchInput.value.trim()
@@ -175,11 +203,13 @@ function renderHistory() {
   const items = query ? searchHistory(history, query) : history.slice(1)
   count.textContent = !history.length ? '' : query ? `${items.length} / ${history.length} 作品` : `${history.length} 作品`
   const empty = !history.length
-    ? 'まだ読んだ作品はありません。上の欄に作品の URL を貼ると、読み始められます（別の端末の履歴は、インポートで移せます）'
+    ? 'まだ読んだ作品はありません。別の端末の履歴は、インポートで移せます'
     : query && !items.length
       ? `「${query}」に合う作品はありません`
       : ''
+  const restoreFocus = keepListFocus(deletedKey)
   list.replaceChildren(...(empty ? [el('li', { className: 'history-empty', textContent: empty })] : items.slice(0, shown).map(historyItem)))
+  restoreFocus()
   moreButton.hidden = items.length <= shown
   moreButton.textContent = `さらに表示（残り ${items.length - shown} 件）`
   // 意味のないボタンは隠す（インポートは、履歴が空でもできる）
@@ -187,10 +217,11 @@ function renderHistory() {
 }
 
 /** 履歴を保存して表示し直す */
-function updateHistory(history, text, action) {
-  saveHistory(history)
-  renderHistory()
-  notify(text, action)
+function updateHistory(history, text, action, deletedKey) {
+  const saved = saveHistory(history)
+  renderHistory(deletedKey)
+  if (saved) notify(text, action)
+  else notify('読書履歴を保存できませんでした（ブラウザの保存領域がいっぱいか、保存が禁止されています）')
 }
 
 // 押し間違えても戻せるよう、確認は挟まずに「元に戻す」を出す
@@ -198,8 +229,9 @@ function deleteHistoryItem(item) {
   const key = novelKey(item)
   updateHistory(
     getHistory().filter((other) => novelKey(other) !== key),
-    `「${displayTitle(item)}」を履歴から削除しました`,
+    `履歴から削除しました: ${displayTitle(item)}`, // 長い作品名は途中で切れるので、後ろに置く
     { label: '元に戻す', run: () => updateHistory(mergeHistory(getHistory(), [item]), '') },
+    key,
   )
 }
 
@@ -249,20 +281,24 @@ searchInput.addEventListener('input', () => {
   renderHistory()
 })
 moreButton.addEventListener('click', () => {
+  const next = shown
   shown += PAGE_SIZE
   renderHistory()
+  // 最後まで出すとボタンが消えるので、フォーカスを、続きの最初の作品へ移す
+  if (moreButton.hidden) list.children[next]?.querySelector('a').focus({ preventScroll: true })
 })
 
 // ---- URL の入力 ----
 
-const form = document.getElementById('url-form')
-/** @type {HTMLButtonElement} */
-const submitButton = form.querySelector('button[type="submit"]')
-// URL を送信したら、画面が変わるまでボタンを押せなくする（二重に送信しないように）
-form.addEventListener('submit', () => {
-  submitButton.disabled = true
-  submitButton.textContent = '開いています…'
-})
+const hintText = urlHint.textContent
+/** URL を送信してから画面が変わるまで、ボタンを押せなくする（二重に送信しないように）。ボタンの幅は変えず、下の説明の行で知らせる */
+function setOpening(opening) {
+  submitButton.disabled = opening
+  urlHint.textContent = opening ? '開いています…' : hintText
+}
+form.addEventListener('submit', () => setOpening(true))
+// 読み込みを中止して URL を直したら、また送信できるようにする
+urlInput.addEventListener('input', () => submitButton.disabled && setOpening(false))
 
 // ---- 表示 ----
 
@@ -272,16 +308,17 @@ renderHistory()
 // タッチ操作の端末では、入力欄にフォーカスすると開くたびにキーボードが出てしまうので、どちらもしない
 if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
   const resumeLink = document.querySelector('.form-error') ? null : resume.querySelector('a')
-  ;(resumeLink ?? document.getElementById('url-input')).focus()
+  ;(resumeLink ?? urlInput).focus()
 }
 // 初めて使うとき（履歴がないとき）は、操作方法を開いておく
 if (getHistory().length === 0) /** @type {HTMLDetailsElement} */ (document.getElementById('help')).open = true
 addEventListener('pageshow', (e) => {
   // 送信した後に「戻る」で戻ってきたときは、ボタンを元に戻す
-  submitButton.disabled = false
-  submitButton.textContent = '読む'
+  setOpening(false)
   // リーダーから「戻る」で戻ったとき（ページが前の表示のまま復元される）は、一覧を新しくする
   if (e.persisted) renderHistory()
 })
-// ほかのタブで読み進めたときにも、一覧を新しくする
-addEventListener('storage', renderHistory)
+// ほかのタブで読み進めたときにも、一覧を新しくする（key が null なのは、保存されているものがすべて消されたとき）
+addEventListener('storage', (e) => {
+  if (e.key === HISTORY_KEY || e.key === null) renderHistory()
+})

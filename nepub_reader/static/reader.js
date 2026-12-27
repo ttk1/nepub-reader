@@ -1,7 +1,7 @@
 // リーダー画面。1 話ぶんの EPUB を EpubReader で表示し、最後のページから先へ進むと次の話、
 // 最初のページから戻ると前の話（の最後のページ）をページ遷移なしで読み込む。
 import { EpubReader } from './epub-viewer/index.js'
-import { READER_STORAGE_KEY, recordHistory, savePosition, savedPosition } from './history.js'
+import { READER_STORAGE_KEY, isRecorded, recordHistory, savePosition, savedPosition } from './history.js'
 import { episodeUrl, novelUrl, siteName } from './sites.js'
 
 // URL はサーバー側で検証済み（/read/<site>/<作品 ID>/<話>。話はなろうなら話数、カクヨムならエピソード ID）
@@ -20,7 +20,8 @@ const PAGE_STYLE = [
   // 折り返した行は、字間をわずかに広げて行末まで届かせる（本の組版の行頭行末揃え）。
   // 1 行に入る文字数は整数なので、揃えないと、行の長さを文字の大きさで割った余り（最大でほぼ 1 文字分）が行末に溜まる。
   // 縦書きではそれがページの下の余白に見え、ツールバーの出し入れなどで行の長さが変わるたびに、余白が増減して見える
-  'p { text-align: justify; }',
+  // 行の頭に小さい仮名（ゃ・っ）や長音（ー）を置かず、行の頭の「 は字下げに見えないよう詰める（段落の頭の「 は 1 文字分のまま）
+  'p { text-align: justify; line-break: strict; text-spacing-trim: space-first; }',
 ].join('\n')
 
 const el = (tag, props, ...children) => {
@@ -158,7 +159,7 @@ title.setAttribute('aria-level', '1')
 
 // 「前の話」「次の話」。狭い画面では「の」を隠して短くする（reader.css）
 const episodeButton = (word, key, forward) =>
-  el('button', { type: 'button', title: `${word}の話（${key} キー）`, onclick: () => turn(forward) }, word, el('span', { className: 'wide', textContent: 'の' }), '話')
+  el('button', { type: 'button', className: forward ? 'next-episode' : 'prev-episode', title: `${word}の話（${key} キー）`, onclick: () => turn(forward) }, word, el('span', { className: 'wide', textContent: 'の' }), '話')
 const prevButton = episodeButton('前', 'P', false)
 const nextButton = episodeButton('次', 'N', true)
 // 話を開くまでは、移る先が分からないので押せなくしておく（開けなかったときも、そのまま）
@@ -166,6 +167,8 @@ prevButton.disabled = nextButton.disabled = true
 toolbar.prepend(el('a', { href: '/', textContent: 'トップ' }), prevButton, nextButton)
 // 読んでいる話の、元サイトのページへのリンク（感想を書く、ブックマークする、など）。狭い画面では出さない（reader.css）
 const sourceLink = toolbar.appendChild(el('a', { className: 'source', textContent: '元ページ', target: '_blank', rel: 'noopener noreferrer', title: `${siteName(site)}でこの話を開く` }))
+// 一度取得した話はキャッシュから開くので、改稿や、取れなかった挿絵は、これで取得し直す。狭い画面では出さない（reader.css）
+const refreshButton = toolbar.appendChild(el('button', { type: 'button', className: 'refresh', textContent: '再取得', disabled: true, title: 'この話を元サイトから取得し直す（改稿されたとき、挿絵が出ないとき）', onclick: () => refresh() }))
 
 // 読み込み中・最新話などの知らせ。ツールバーを隠していても見えるよう、ページの上に重ねて出す
 const status = document.body.appendChild(el('div', { id: 'status', role: 'status' }))
@@ -200,6 +203,9 @@ function setStatus(text, action) {
 let current
 // 話の読み込み中は、次の操作を受け付けない（bookend / bookstart はキーを押すたびに発生する）
 let loading = false
+// 表示を次の話に切り替えている間。画面の位置が、履歴の指す話のものとは限らないので、読書位置を保存しない
+// （取得を待っている間は、いまの話をまだ読めるので、保存する）
+let switching = false
 // 「読み込み中…」を出すまでの時間。キャッシュ済みの話はすぐ開くので、そのたびに知らせが一瞬出て消えるのを避ける
 const LOADING_NOTICE_MS = 300
 
@@ -216,13 +222,14 @@ async function whileLoading(task) {
 }
 
 /** サーバーへのリクエスト。つながらないときは、利用者に見せられるメッセージのエラーにする */
-const request = (url) =>
-  fetch(url).catch(() => {
+const request = (url, options) =>
+  fetch(url, options).catch(() => {
     throw new Error('サーバーに接続できませんでした')
   })
 
-async function fetchEpub(episode) {
-  const res = await request(`/epub/${site}/${novelId}/${episode}`)
+/** 1 話分の EPUB。fresh なら、サーバーのキャッシュを使わずに元サイトから取得し直す */
+async function fetchEpub(episode, fresh) {
+  const res = await request(`/epub/${site}/${novelId}/${episode}`, { method: fresh ? 'POST' : 'GET' })
   if (res.ok) return res
   const message = await res.text()
   // サーバーが用意したメッセージ以外（エラーページの HTML など）は、そのまま出さない
@@ -231,18 +238,29 @@ async function fetchEpub(episode) {
 }
 
 /** 話を表示する。location を省略すると、保存された読書位置（なければ先頭）から */
-async function show(episode, location = savedPosition(site, novelId, episode)) {
-  const res = await fetchEpub(episode)
-  // EpubReader のエラーは英語なので、何が起きたかを前に付ける
-  const book = await reader.open(await res.blob(), { location: location ?? START }).catch((e) => {
+async function show(episode, location = savedPosition(site, novelId, episode), fresh = false) {
+  const res = await fetchEpub(episode, fresh)
+  const epub = await res.blob()
+  // 取得を待っている間に読み進めていたら、その位置から
+  if (fresh) location = viewer.location
+  switching = true
+  try {
+    onShown(episode, res.headers, await reader.open(epub, { location: location ?? START }), fresh)
+  } catch (e) {
+    // EpubReader のエラーは英語なので、何が起きたかを前に付ける
     throw new Error(`話を表示できませんでした（${e.message}）`)
-  })
+  } finally {
+    switching = false
+  }
+}
 
+/** 表示した話に合わせて、題名・ボタン・URL・読書履歴を新しくする */
+function onShown(episode, headers, book, fresh) {
   const n = Number(episode)
   // サーバーは、カクヨムと、なろうの短編（1 話として扱う）のときに、前後の話をヘッダーで返す
-  const adjacent = res.headers.has('X-Next-Episode')
+  const adjacent = headers.has('X-Next-Episode')
   current = adjacent
-    ? { episode, prev: res.headers.get('X-Prev-Episode') || null, next: res.headers.get('X-Next-Episode') || null, short: site === 'narou' }
+    ? { episode, prev: headers.get('X-Prev-Episode') || null, next: headers.get('X-Next-Episode') || null, short: site === 'narou' }
     : { episode, prev: n > 1 ? n - 1 : null, next: n + 1 }
 
   const novelTitle = book.metadata.title
@@ -253,11 +271,14 @@ async function show(episode, location = savedPosition(site, novelId, episode)) {
   document.title = [episodeTitle, novelTitle].filter(Boolean).join(' - ')
   prevButton.disabled = !current.prev
   // 次の話は、ないと分かっていても押せるままにする（最新話だと知らせ、再確認のボタンを出すため）
-  nextButton.disabled = false
+  nextButton.disabled = refreshButton.disabled = false
   sourceLink.href = current.short ? novelUrl(site, novelId) : episodeUrl(site, novelId, episode)
   // リロードしても同じ話が開くようにする
   history.replaceState(null, '', `/read/${site}/${novelId}/${episode}`)
-  recordHistory({
+  setStatus('')
+  // 取得し直しただけのときは、別のタブで先の話まで読み進めた記録を、この話に戻さない
+  if (fresh && !isRecorded(site, novelId, episode)) return
+  const saved = recordHistory({
     site,
     novel_id: novelId,
     novel_title: novelTitle,
@@ -265,7 +286,14 @@ async function show(episode, location = savedPosition(site, novelId, episode)) {
     last_episode: site === 'narou' ? n : episode, // なろうは話数（数値）で保存する（従来の形式）
     position: viewer.location,
   })
-  setStatus('')
+  if (!saved) warnNotSaved()
+}
+
+let warned = false
+/** 履歴を保存できないと知らせる（ページをめくるたびに出ないよう、1 回だけ） */
+function warnNotSaved() {
+  if (!warned) setStatus('読書履歴を保存できませんでした（ブラウザの保存領域がいっぱいか、保存が禁止されています）')
+  warned = true
 }
 
 // ---- 話の移動 ----
@@ -279,6 +307,24 @@ async function findNext() {
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || `次の話を確認できませんでした（${res.status}）`)
   return (current.next = data.next_episode_id)
+}
+
+/** 次の話を先頭から開く。次の話がなければ false */
+async function showNext() {
+  const episode = await findNext()
+  if (!episode) return false
+  try {
+    await show(episode, START)
+  } catch (e) {
+    // カクヨムで、覚えていた次の話が削除されていた。いまの話のページで、次の話を 1 回だけ確かめ直す
+    if (e.status !== 404 || site !== 'kakuyomu' || current.rechecked) throw e
+    current.next = null
+    const found = await findNext()
+    if (!found) return false
+    if (found === episode) throw e
+    await show(found, START)
+  }
+  return true
 }
 
 /** 次の話がないと知らせる。その後に公開された話を読めるよう、もう一度確かめるボタンを付ける（押したときだけ元サイトに確認する） */
@@ -299,11 +345,13 @@ const turn = (forward) =>
   whileLoading(async () => {
     if (!current) return
     try {
-      const episode = forward ? await findNext() : current.prev
-      if (episode) await show(episode, forward ? START : END)
-      else if (forward && current.short) setStatus('短編です（次の話はありません）')
-      else if (forward) showLatest(current.nextError) // 確認に失敗していたら、最新話とは言わない
-      else setStatus('最初の話です')
+      if (!forward) {
+        if (current.prev) await show(current.prev, END)
+        else setStatus('最初の話です')
+      } else if (!(await showNext())) {
+        if (current.short) setStatus('短編です（次の話はありません）')
+        else showLatest(current.nextError) // 確認に失敗していたら、最新話とは言わない
+      }
     } catch (e) {
       if (forward && e.status === 404 && site === 'narou') {
         current.next = null // 最新話
@@ -312,8 +360,26 @@ const turn = (forward) =>
         current.nextError = e.message // 次の話の確認に失敗した。やり直せるようにする
         showLatest(e.message)
       } else {
-        setStatus(e.message)
+        // 取得の失敗は、一時的なことが多い（元サイトの混雑など）。カクヨムの次の話は、確かめ直すところからやり直す
+        setStatus(e.message, {
+          label: '再試行',
+          run: () => {
+            if (forward) current.rechecked = false
+            turn(forward)
+          },
+        })
       }
+    }
+  })
+
+/** 読んでいる話を元サイトから取得し直して、同じ位置で開き直す。取得できなければ、いまの表示のまま */
+const refresh = () =>
+  whileLoading(async () => {
+    try {
+      await show(current.episode, undefined, true)
+      if (!status.textContent) setStatus('元サイトから取得し直しました') // 履歴を保存できなかった知らせがあれば、そちらを残す
+    } catch (e) {
+      setStatus(e.message)
     }
   })
 
@@ -356,7 +422,11 @@ function toggleToolbar() {
   peeking = false
   showToolbar()
 }
-viewer.addEventListener('tap', toggleToolbar)
+viewer.addEventListener('tap', () => {
+  // 「短編です」などの知らせを、ページをめくらなくても消せるように（1 ページしかない話では、めくれない）
+  if (!loading && !startFailed) setStatus('')
+  toggleToolbar()
+})
 
 // マウスを画面の上の端（ツールバーが出るあたり）に寄せても出し、離れたら隠す（出し方を忘れても出せるように）。
 // タッチ操作には、寄せるという動きがないので働かせない
@@ -366,7 +436,7 @@ const peekZone = () => 48 * (Number(getComputedStyle(toolbar).zoom) || 1)
 function onMouseMove(y, onToolbar) {
   if (toolbarOpen) return
   // メニューを開いている間は、マウスが離れても隠さない（メニューを閉じた後で、離れていれば隠す）
-  const wanted = onToolbar || y <= peekZone() || (peeking && toolbar.querySelector('details[open]') !== null)
+  const wanted = onToolbar || y <= peekZone() || (peeking && reader.menuOpen)
   if (wanted === peeking) return
   peeking = wanted
   showToolbar()
@@ -381,12 +451,13 @@ function onKey(e) {
   // 押しっぱなしでは働かせない（話を次々に取得して、元サイトに負荷をかけないように）
   if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
   const key = e.key.toLowerCase()
-  if (key === 'n') turn(true)
-  else if (key === 'p') turn(false)
-  else if (key === 'm' && !toolbar.querySelector('details[open]')) {
+  // メニューを開いている間は、ページ送りのキーと同じく、後ろの話を変えない
+  if (key === 'n' && !reader.menuOpen) turn(true)
+  else if (key === 'p' && !reader.menuOpen) turn(false)
+  else if (key === 'm') {
     // キーボードだけで使うときは、これがツールバーの唯一の出し方。出したら、続けて Tab で中のボタンへ進めるように、
     // フォーカスをツールバーに置く（本文にあると、Tab がツールバーへ行かない）。
-    // メニューを開いている間は働かせない（メニューごと隠すと、見えないメニューが、キーでのページ送りを止め続ける）
+    // 隠すと、開いていたメニューも閉じる（EpubReader がする）
     toggleToolbar()
     if (toolbarOpen) toolbar.focus()
   }
@@ -404,10 +475,10 @@ viewer.addEventListener('sectionload', (e) => {
 viewer.addEventListener('bookend', () => turn(true))
 viewer.addEventListener('bookstart', () => turn(false))
 viewer.addEventListener('relocate', () => {
-  if (loading || !current) return
-  // ページをめくったら「最新話です」などを消す
-  setStatus('')
-  savePosition(site, novelId, current.episode, viewer.location)
+  if (switching || !current) return
+  // ページをめくったら「最新話です」などを消す（「読み込み中…」は、読み込みが終わるまで出しておく）
+  if (!loading) setStatus('')
+  if (!savePosition(site, novelId, current.episode, viewer.location)) warnNotSaved()
 })
 // ページ送りや書籍内のリンクでの移動に失敗した（EpubViewer のエラーは英語なので、何が起きたかを前に付ける）
 viewer.addEventListener('error', (e) => {

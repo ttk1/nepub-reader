@@ -9,8 +9,11 @@
     /* 小さな文字でも読めるコントラスト（--bg・--surface に対して 4.5:1 以上）にする */
     --muted: #686560;
     --line: #e2e0da;
+    /* 入力欄とボタンの枠。押せる・書ける場所が分かるように、区切りの線（--line）より濃くする（背景に対して 3:1 以上） */
+    --control-border: #8b8882;
     --accent: #1a5fb4;
     --button-bg: #1a1a1a;
+    --button-border: transparent;
     --button-fg: #ffffff;
     --button-hover: #3a3a3a;
     --danger: #b3261e;
@@ -27,6 +30,7 @@
     --text: #5b4636;
     --muted: #6d5946;
     --line: #dccfb2;
+    --control-border: #897a63;
     --accent: #8a4b08;
     --button-bg: #5b4636;
     --button-fg: #f8f1e0;
@@ -45,8 +49,11 @@
     --text: #acacac;
     --muted: #8c8c8c;
     --line: #2a2a2a;
+    --control-border: #717171;
     --accent: #7fa3d9;
     --button-bg: #2e2e2e;
+    /* 暗い面の上では、塗りだけだとボタンに見えにくい */
+    --button-border: #717171;
     --button-fg: #d4d4d4;
     --button-hover: #3d3d3d;
     --danger: #e0786f;
@@ -108,18 +115,20 @@ button, input { font: inherit; color: inherit; }
 .site-header .tagline {
     margin: 0;
     color: var(--muted);
-    font-size: 0.8em;
+    font-size: 13px;
 }
 
+/* 文字の大きさは、見出し 15px・話タイトル 14px・補足 13px の 3 段（作品名は明朝でそれより大きく） */
 main > * { margin: 36px 0 0; }
 .section-heading {
     display: block;
     margin: 0;
-    font-size: 0.8em;
+    font-size: 15px;
     font-weight: 600;
-    letter-spacing: 0.08em;
-    color: var(--muted);
+    letter-spacing: 0.04em;
+    color: var(--text);
 }
+.resume .section-heading { font-size: 13px; color: var(--muted); }
 
 /* ---- 続きを読む ---- */
 .resume {
@@ -156,22 +165,26 @@ main > * { margin: 36px 0 0; }
     writing-mode: vertical-rl;
     position: relative;
 }
-/* あふれた分が、左の端で薄くなって消えるようにする */
+/* 左の余白には、あふれた行を出さない。行の幅（line-height）は、余白の内側（96px。狭い画面では 66px）にちょうど
+   何行か入る値にしてあるので、文字の途中で切れることもない */
 .cover::after {
     content: "";
     position: absolute;
     inset: 0 auto 0 0;
-    width: 22px;
-    background: linear-gradient(to right, var(--cover-bg) 35%, transparent);
+    width: 10px;
+    background: var(--cover-bg);
 }
 .cover-title {
+    display: block;
     font-family: var(--mincho);
     font-weight: 600;
     font-size: 16px;
-    line-height: 1.5;
+    line-height: 24px;
+    /* 最後の行が 1 文字だけにならないように、行の長さをそろえる */
+    text-wrap: balance;
 }
-.cover[data-length="short"] .cover-title { font-size: 21px; letter-spacing: 0.06em; }
-.cover[data-length="long"] .cover-title { font-size: 12.5px; }
+.cover[data-length="short"] .cover-title { font-size: 21px; line-height: 32px; letter-spacing: 0.06em; }
+.cover[data-length="long"] .cover-title { font-size: 12.5px; line-height: 19.2px; }
 .resume-text {
     flex: 1;
     min-width: 0;
@@ -199,7 +212,7 @@ main > * { margin: 36px 0 0; }
 }
 .resume-meta {
     margin: 2px 0 0;
-    font-size: 0.8em;
+    font-size: 13px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
@@ -215,7 +228,8 @@ main > * { margin: 36px 0 0; }
     padding-right: 76px;
 }
 .resume-go {
-    padding: 8px 22px;
+    padding: 7px 22px;
+    border: 1px solid var(--button-border);
     border-radius: 999px;
     background: var(--button-bg);
     color: var(--button-fg);
@@ -227,16 +241,16 @@ main > * { margin: 36px 0 0; }
     display: flex;
     align-items: center;
     gap: 10px;
-    font-size: 0.8em;
+    font-size: 13px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
-/* 元サイトへのリンクと削除。リンクの中にリンクは置けないので、カードの右下に重ねる */
+/* 元サイトへのリンクと削除。リンクの中にリンクは置けないので、カードの右下に重ねる（「読む」のボタンと上下の中心をそろえる） */
 .resume > .item-actions {
     position: absolute;
     right: 14px;
-    bottom: 22px;
+    bottom: 28px;
 }
 @media (hover: hover) {
     .resume-link:hover .resume-go { background: var(--button-hover); }
@@ -270,7 +284,7 @@ main > * { margin: 36px 0 0; }
     margin-top: 8px;
 }
 #url-input, .history-search {
-    border: 1px solid var(--line);
+    border: 1px solid var(--control-border);
     border-radius: 10px;
     background: var(--bg);
     transition: border-color 0.15s ease;
@@ -282,6 +296,8 @@ main > * { margin: 36px 0 0; }
     /* 16px 未満だと、iOS は入力するときにページを拡大する */
     font-size: 16px;
 }
+/* 狭い画面で、入力例が文字の途中で切れないように */
+#url-input:placeholder-shown { text-overflow: ellipsis; }
 /* 入力した文字より薄い色。読める濃さは保つ */
 #url-input::placeholder, .history-search::placeholder { color: var(--muted); opacity: 1; }
 #url-input:focus-visible, .history-search:focus-visible {
@@ -293,25 +309,27 @@ button[type="submit"] {
     padding: 10px 24px;
     font-size: 16px;
     font-weight: 600;
-    background: var(--button-bg);
-    color: var(--button-fg);
-    border: none;
+    background: none;
+    border: 1px solid var(--control-border);
     border-radius: 10px;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.15s ease;
 }
-button[type="submit"]:hover { background: var(--button-hover); }
+button[type="submit"]:hover { background: var(--surface); }
+/* まだ履歴がないとき（index.js）は、ここが最初に使う場所なので、目立たせる。履歴があるときは「続きを読む」のカードの「読む」を
+   主にする（既定を控えめな方にしているのは、履歴を読み込むまでの一瞬、主なボタンが 2 つに見えないように） */
+.primary button[type="submit"] { border-color: var(--button-border); background: var(--button-bg); color: var(--button-fg); }
+.primary button[type="submit"]:hover { background: var(--button-hover); }
 /* 送信してから画面が変わるまで（カクヨムの作品ページは、最初の話を調べるのに少しかかる） */
 button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
 .hint {
-    font-size: 0.8em;
+    font-size: 13px;
     color: var(--muted);
     margin: 8px 0 0;
 }
+/* 開けなかった URL の説明は、入力のしかたの説明（.hint）と入れ替えて、同じ場所に出す */
 .form-error {
-    margin: 10px 0 0;
-    font-size: 0.9em;
+    font-size: 14px;
     color: var(--danger);
 }
 
@@ -325,7 +343,7 @@ button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
     border-bottom: 1px solid var(--line);
 }
 .history-count {
-    font-size: 0.8em;
+    font-size: 13px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
 }
@@ -335,17 +353,6 @@ button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
     padding: 5px 12px;
     font-size: 16px;
 }
-/* 取り込みや削除の結果。空のときは場所を取らない */
-.history-message {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    margin: 0;
-    font-size: 0.85em;
-    color: var(--muted);
-}
-.history-message:not(:empty) { padding: 10px 0 2px; }
 .history-list {
     list-style: none;
     padding: 0;
@@ -394,20 +401,23 @@ button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
 .history-episode {
     display: block;
     margin-top: 2px;
-    font-size: 0.8em;
+    font-size: 14px;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
-.history-site { margin-right: 0.8em; }
+/* 幅をそろえて、続く話タイトルの頭を縦に並べる */
+.history-site { display: inline-block; width: 4.8em; font-size: 13px; }
 .history-meta {
     flex: none;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: 6px;
-    font-size: 0.8em;
+    /* 進み具合の線がない行でも、日時を同じ高さに置く */
+    min-height: 31px;
+    font-size: 13px;
     color: var(--muted);
     white-space: nowrap;
     /* 数字の桁幅を揃えて列のガタつきを抑える */
@@ -416,7 +426,7 @@ button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
 .history-meta .progress { width: 56px; }
 .history-empty {
     padding: 20px 0 6px;
-    font-size: 0.9em;
+    font-size: 14px;
     color: var(--muted);
 }
 
@@ -451,10 +461,10 @@ button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
     width: 100%;
     margin-top: 12px;
     padding: 9px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--control-border);
     border-radius: 10px;
     background: none;
-    font-size: 0.9em;
+    font-size: 14px;
     cursor: pointer;
     transition: background 0.15s ease;
 }
@@ -468,24 +478,69 @@ button[type="submit"]:disabled { opacity: 0.6; cursor: progress; }
     margin: 10px 0 0;
 }
 .quiet {
-    padding: 4px 10px;
+    padding: 5px 10px;
     border: none;
     border-radius: 8px;
     background: none;
     color: var(--muted);
-    font-size: 0.8em;
+    font-size: 13px;
     cursor: pointer;
     white-space: nowrap;
     transition: background 0.15s ease, color 0.15s ease;
 }
 .quiet:hover { background: var(--surface); color: var(--text); }
 .quiet.danger:hover { color: var(--danger); }
-/* 知らせの中のボタン（「元に戻す」）は、押せることが分かるように枠を付ける */
-.history-message .quiet { border: 1px solid var(--line); color: var(--text); }
+
+/* ---- 知らせ ---- */
+/* 取り込みや削除の結果。画面の下に重ねて出し、一覧は動かさない（続けて削除するときに、押す場所がずれないように）。
+   見た目はリーダーの知らせ（reader.css の #status）に合わせる */
+.notice {
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    bottom: 24px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: fit-content;
+    max-width: 30em; /* PC の一覧の、日時の列に掛からない幅 */
+    margin: 0 auto;
+    padding: 8px 18px;
+    border: 1px solid rgb(128 128 128 / 0.4);
+    border-radius: 20px;
+    background: #262626;
+    color: #f0f0f0;
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+}
+.notice:empty { display: none; }
+/* 長い作品名は 2 行まで（狭い画面で、知らせが画面を覆わないように） */
+.notice span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+}
+.notice button {
+    flex: none;
+    min-height: 36px;
+    margin-right: -8px;
+    padding: 4px 14px;
+    border: 1px solid rgb(255 255 255 / 0.5);
+    border-radius: 999px;
+    background: none;
+    cursor: pointer;
+}
+.notice button:hover { background: rgb(255 255 255 / 0.15); }
+.notice button:focus-visible { outline-color: currentColor; }
 
 /* ---- 操作方法 ---- */
 .help {
-    font-size: 0.85em;
+    font-size: 14px;
     color: var(--muted);
 }
 .help summary {
@@ -522,7 +577,7 @@ kbd {
     padding-top: 14px;
     border-top: 1px solid var(--line);
     text-align: center;
-    font-size: 0.75em;
+    font-size: 13px;
     color: var(--muted);
 }
 
@@ -531,9 +586,10 @@ kbd {
     body { padding: 20px 16px 28px; }
     .resume-link { gap: 16px; padding: 16px; }
     .cover { width: 92px; height: 132px; padding: 10px 12px 10px 8px; }
-    .cover-title { font-size: 12.5px; }
-    .cover[data-length="short"] .cover-title { font-size: 16px; }
-    .cover[data-length="long"] .cover-title { font-size: 11px; }
+    .cover::after { width: 8px; }
+    .cover-title { font-size: 12.5px; line-height: 22px; }
+    .cover[data-length="short"] .cover-title { font-size: 16px; line-height: 22px; }
+    .cover[data-length="long"] .cover-title { font-size: 11px; line-height: 16.5px; }
     .resume-title { font-size: 1.15em; }
     .resume-episode { font-size: 0.9em; }
     .resume-go { padding: 7px 18px; }
@@ -541,10 +597,14 @@ kbd {
     .resume-foot { gap: 12px; padding-right: 68px; }
     .resume-progress { font-size: 0; gap: 0; }
     .resume-progress .progress { width: 44px; }
-    .resume > .item-actions { right: 8px; bottom: 12px; }
+    .resume > .item-actions { right: 8px; bottom: 19px; }
     /* 日時と進み具合を、作品名の下に 1 行で並べる */
     .history-link { flex-direction: column; align-items: stretch; }
-    .history-meta { flex-direction: row; align-items: center; gap: 10px; }
+    .history-meta { flex-direction: row; align-items: center; gap: 10px; min-height: 0; }
+}
+/* 進み具合の線がボタンの隣に入らない幅では、折り返さずに省く */
+@media (max-width: 374px) {
+    .resume-progress { display: none; }
 }
 
 /* ---- 広い画面 ---- */

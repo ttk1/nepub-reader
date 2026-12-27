@@ -63,6 +63,60 @@ test('読書位置は、履歴が指している話のものだけを保存・�
   assert.deepEqual(savedPosition('narou', 'n1', '4'), { index: 0, progress: 0 })
 })
 
+test('読み進めたら、読んだ時刻を新しくして先頭へ移す（ほかの端末の古い位置に負けないように）', async () => {
+  const { getHistory, mergeHistory, savePosition } = await loadHistory()
+  const old = { last_accessed: '2026-01-01T00:00:00.000Z', position: { index: 0, progress: 0.1 } }
+  localStorage.setItem(HISTORY_KEY, JSON.stringify([entry({ novel_id: 'n2', ...old }), entry({ novel_id: 'n1', ...old })]))
+
+  // 位置が変わっていなければ、何も変えない
+  savePosition('narou', 'n1', '1', { index: 0, progress: 0.1 })
+  assert.deepEqual(getHistory().map((item) => [item.novel_id, item.last_accessed]), [['n2', old.last_accessed], ['n1', old.last_accessed]])
+
+  savePosition('narou', 'n1', '1', { index: 0, progress: 0.8 })
+  assert.deepEqual(getHistory().map((item) => item.novel_id), ['n1', 'n2'])
+  const other = entry({ novel_id: 'n1', last_accessed: '2026-01-02T00:00:00.000Z', position: { index: 0, progress: 0.2 } })
+  assert.equal(mergeHistory(getHistory(), [other])[0].position.progress, 0.8)
+})
+
+test('保存できたかどうかを返す', async () => {
+  const { isRecorded, recordHistory, saveHistory, savePosition } = await loadHistory()
+  assert.equal(saveHistory([]), true)
+  assert.equal(recordHistory(entry({})), true)
+  assert.deepEqual([isRecorded('narou', 'n1', '1'), isRecorded('narou', 'n1', '2')], [true, false])
+  assert.equal(savePosition('narou', 'n1', '2', { index: 0, progress: 0.5 }), true) // 履歴が別の話を指している（失敗ではない）
+  localStorage.setItem = () => {
+    throw new Error('QuotaExceededError')
+  }
+  assert.equal(saveHistory([]), false)
+  assert.equal(recordHistory(entry({})), false)
+  assert.equal(savePosition('narou', 'n1', '1', { index: 0, progress: 0.5 }), false)
+})
+
+test('以前の版の読書位置は、履歴に移せなかったら消さない', async () => {
+  const key = 'nepub-reader:position:narou:n1:1'
+  localStorage.setItem(HISTORY_KEY, JSON.stringify([entry({})]))
+  localStorage.setItem(key, JSON.stringify({ index: 0, progress: 0.5 }))
+  localStorage.setItem = () => {
+    throw new Error('QuotaExceededError')
+  }
+  await loadHistory()
+  assert.ok(localStorage.keys().includes(key))
+})
+
+test('作品 ID や話が、そのサイトの形でない履歴は使わない', async () => {
+  const { sanitizeHistoryItem } = await loadHistory()
+  for (const fields of [
+    { novel_id: '../x' },
+    { novel_id: ['n1'] },
+    { last_episode: '1/../2' },
+    { last_episode: 1.5 },
+    { last_episode: 0 },
+    { last_episode: '01' },
+    { site: 'kakuyomu', novel_id: 'n1', last_episode: '200' },
+    { site: 'kakuyomu', novel_id: '100', last_episode: 'x' },
+  ]) assert.equal(sanitizeHistoryItem(entry(fields)), null, JSON.stringify(fields))
+})
+
 test('壊れた履歴や読書位置は使わない', async () => {
   const { getHistory, savedPosition } = await loadHistory()
   localStorage.setItem(HISTORY_KEY, '{')

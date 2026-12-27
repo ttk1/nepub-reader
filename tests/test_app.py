@@ -162,6 +162,7 @@ class GoTest(AppTestCase):
         first_episode = self.patch("first_episode")
         self.assertEqual(self.go("https://ncode.syosetu.com/" + "n" * 21 + "/").status_code, 400)
         self.assertEqual(self.go("https://ncode.syosetu.com/n1234ab/99999/").status_code, 400)
+        self.assertEqual(self.go("https://ncode.syosetu.com/n1234ab/0/").status_code, 400)
         first_episode.assert_not_called()
 
     def test_novel_without_episodes(self):
@@ -185,8 +186,23 @@ class EpubTest(AppTestCase):
         res = self.client.get("/epub/narou/n1234ab/12")
         self.assertEqual((res.status_code, res.data, res.mimetype), (200, b"epub", "application/epub+zip"))
         self.assertNotIn("X-Next-Episode", res.headers)
-        get_epub.assert_called_once_with("narou", "n1234ab", "12")
+        get_epub.assert_called_once_with("narou", "n1234ab", "12", refresh=False)
         res.close()
+
+    def test_post_fetches_the_episode_again(self):
+        get_epub = self.patch("get_epub", return_value=(self.epub, None))
+        res = self.client.post("/epub/narou/n1234ab/12")
+        self.assertEqual((res.status_code, res.data), (200, b"epub"))
+        get_epub.assert_called_once_with("narou", "n1234ab", "12", refresh=True)
+        res.close()
+        # ほかのサイトからはできない
+        self.assertEqual(self.client.post("/epub/narou/n1234ab/12", headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+        get_epub.assert_called_once()
+
+    def test_episode_removed_from_the_cache_meanwhile(self):
+        self.patch("get_epub", return_value=(self.epub.with_name("missing.epub"), None))
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(self.client.get("/epub/narou/n1234ab/12").status_code, 502)
 
     def test_kakuyomu_returns_adjacent_episodes(self):
         self.patch("get_epub", return_value=(self.epub, {"prev": None, "next": "201"}))
@@ -243,6 +259,13 @@ class NextEpisodeTest(AppTestCase):
         with self.assertLogs(level="ERROR"):
             res = self.client.get("/api/kakuyomu/next-episode/100/200")
         self.assertEqual((res.status_code, res.get_json()), (502, {"error": "最新話の確認に失敗しました"}))
+
+    def test_deleted_episode(self):
+        self.patch("refresh_kakuyomu_adjacent", side_effect=urllib.error.HTTPError("", 404, "Not Found", None, None))
+        with self.assertLogs(level="ERROR"):
+            res = self.client.get("/api/kakuyomu/next-episode/100/200")
+        self.assertEqual(res.status_code, 404)
+        self.assertIn("元サイトで見つかりません", res.get_json()["error"])
 
 
 if __name__ == "__main__":
