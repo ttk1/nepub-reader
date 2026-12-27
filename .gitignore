@@ -2,3 +2,7 @@ epub-cache/
 __pycache__/
 .venv/
 dev/
+# この PC の今の状態のメモと、個人の設定
+/HANDOFF.md
+/.claude/settings.local.json
+/.claude/worktrees/

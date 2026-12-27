@@ -88,7 +88,7 @@ docker run -p 127.0.0.1:5000:5000 -v nepub-cache:/app/epub-cache nepub-reader
 
 ## 開発
 
-テストは Docker で実行します（ホストに Python や Node.js は要りません）。構成や設計のメモは [CLAUDE.md](CLAUDE.md) にまとめています。
+テストは Docker で実行します（ホストに Python や Node.js は要りません）。構成と開発の決まりは [CLAUDE.md](CLAUDE.md)、設計のメモは [docs/implementation.md](docs/implementation.md) にまとめています。
 
 ```bash
 docker build -t nepub-reader .
